@@ -41,20 +41,21 @@ function getMenuDot(): NativeImage | undefined {
   return menuDot;
 }
 
-// Menu bar/system tray icon, plain and with the same red dot baked in as a
-// pre-rendered asset (see build/tray-icon-unread*.png) — Tray has no
-// compositing API, so this can't be drawn at runtime like the Windows
-// taskbar overlay is.
+// macOS uses monochrome template images so AppKit supplies the right contrast
+// for the actual menu bar background (including selection), not just app theme.
+// Its unread dot is monochrome too; Windows/Linux keep the existing red dot.
 let trayIcon = nativeImage.createEmpty();
 let trayIconUnread = nativeImage.createEmpty();
 function loadTrayIcon(name: string): NativeImage {
   const img = nativeImage.createFromPath(path.join(__dirname, `../../build/${name}.png`));
+  if (process.platform === "darwin") img.setTemplateImage(true);
   return img.isEmpty() ? nativeImage.createEmpty() : img;
 }
 
 export function initTray(opts: TrayCallbacks): void {
-  trayIcon = loadTrayIcon("tray-icon");
-  trayIconUnread = loadTrayIcon("tray-icon-unread");
+  const mac = process.platform === "darwin";
+  trayIcon = loadTrayIcon(mac ? "tray-icon-macTemplate" : "tray-icon");
+  trayIconUnread = loadTrayIcon(mac ? "tray-icon-mac-unreadTemplate" : "tray-icon-unread");
   tray = new Tray(trayIcon);
   tray.setToolTip("Hasht");
   rebuildMenu(opts);
