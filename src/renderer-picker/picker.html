@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en" class="loading">
   <head>
     <meta charset="utf-8" />
     <meta name="color-scheme" content="dark light" />
@@ -91,6 +91,14 @@
         pointer-events: none;
       }
       [hidden] { display: none !important; }
+      /* Held back until the saved list is known, or returning users see the
+         first-run cards and then a jump. The delayed animation reveals them
+         anyway if the script never runs or main never answers. */
+      .loading .wrap { animation: reveal 0s 4s both; }
+      @keyframes reveal {
+        from { visibility: hidden; }
+        to { visibility: visible; }
+      }
       .wrap { position: relative; z-index: 1; max-width: 400px; margin: 0 auto; }
       .brand { text-align: center; margin-bottom: 18px; }
       .brand img {
@@ -196,9 +204,20 @@
       }
       .card:last-child { margin-bottom: 0; }
       .card:hover, .card.selected { border-color: var(--brand-text); }
-      .card-head { padding: 10px 12px; }
+      .card-head {
+        display: block;
+        width: 100%;
+        padding: 10px 12px;
+        border: 0;
+        border-radius: var(--radius-md);
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
       .card-title { font-weight: 700; color: var(--text-bright); display: flex; align-items: center; gap: 8px; }
-      .card-sub { font-size: 12.5px; color: var(--text-muted); }
+      .card-sub { display: block; font-size: 12.5px; color: var(--text-muted); }
       .badge {
         font-size: 10px;
         font-weight: 700;
@@ -247,6 +266,7 @@
       }
       .login-toggle input { width: auto; margin: 0; accent-color: var(--brand); }
       #error { color: var(--danger-text); font-size: 12.5px; min-height: 16px; text-align: center; }
+      #retry { margin-top: 8px; }
       @media (prefers-reduced-motion: reduce) {
         .add-toggle svg { transition: none; }
       }
@@ -282,20 +302,20 @@
         <h2 id="add-heading">Connect</h2>
 
         <div class="card" id="card-hosted" data-choice="hosted">
-          <div class="card-head">
-            <div class="card-title">Hasht Cloud <span class="badge">Hosted</span></div>
-            <div class="card-sub">Sign in at chat.hasht.net. Nothing to run yourself.</div>
-          </div>
+          <button class="card-head" type="button" aria-expanded="false">
+            <span class="card-title">Hasht Cloud <span class="badge">Hosted</span></span>
+            <span class="card-sub">Sign in at chat.hasht.net. Nothing to run yourself.</span>
+          </button>
           <div class="card-body">
             <button class="primary" id="hosted-connect">Continue to Hasht</button>
           </div>
         </div>
 
         <div class="card" id="card-selfhosted" data-choice="selfhosted">
-          <div class="card-head">
-            <div class="card-title">Self-hosted</div>
-            <div class="card-sub">Connect to a Hasht server you or your team runs.</div>
-          </div>
+          <button class="card-head" type="button" aria-expanded="false">
+            <span class="card-title">Self-hosted</span>
+            <span class="card-sub">Connect to a Hasht server you or your team runs.</span>
+          </button>
           <div class="card-body">
             <input id="url" type="text" placeholder="chat.example.com" aria-label="Server address" />
             <input id="name" type="text" placeholder="Label (optional)" aria-label="Label" />
@@ -309,7 +329,8 @@
         Open Hasht when you log in
       </label>
 
-      <div id="error"></div>
+      <div id="error" role="alert"></div>
+      <button id="retry" class="primary" type="button" hidden>Try again</button>
     </div>
 
     <script src="picker.js"></script>

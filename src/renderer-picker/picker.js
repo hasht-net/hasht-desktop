@@ -12,6 +12,7 @@ const headline = $("headline");
 const tagline = $("tagline");
 const addHeading = $("add-heading");
 const errorEl = $("error");
+const retryBtn = $("retry");
 const loginToggle = $("login-toggle");
 const openAtLoginInput = $("open-at-login");
 
@@ -22,7 +23,10 @@ const selfhostedBtn = $("selfhosted-connect");
 
 // Only one choice card is expanded at a time.
 function selectCard(card) {
-  for (const c of document.querySelectorAll(".card")) c.classList.toggle("selected", c === card);
+  for (const c of document.querySelectorAll(".card")) {
+    c.classList.toggle("selected", c === card);
+    c.querySelector(".card-head").setAttribute("aria-expanded", String(c === card));
+  }
 }
 for (const card of document.querySelectorAll(".card")) {
   card.addEventListener("click", (event) => {
@@ -44,33 +48,94 @@ function setAdding(open) {
 }
 addToggle.onclick = () => setAdding(!adding);
 
-async function withBusy(btn, fn) {
+// One action at a time across the picker: a second click would connect twice,
+// or add another entry while the first probe is still out.
+let busy = false;
+let restoreLabel;
+
+function setBusy(on) {
+  busy = on;
+  hostedBtn.disabled = on;
+  selfhostedBtn.disabled = on;
+}
+
+function release() {
+  restoreLabel?.();
+  restoreLabel = undefined;
+  setBusy(false);
+}
+
+// Shows `button` as working, in place of `label`'s content. Returns the undo.
+function showConnecting(button, label) {
+  const idle = [...label.childNodes];
+  const ariaLabel = button.getAttribute("aria-label");
+  label.replaceChildren("Connecting…");
+  button.removeAttribute("aria-label");
+  button.setAttribute("aria-busy", "true");
+  return () => {
+    label.replaceChildren(...idle);
+    if (ariaLabel !== null) button.setAttribute("aria-label", ariaLabel);
+    button.removeAttribute("aria-busy");
+  };
+}
+
+// Electron prefixes a rejected invoke() with the channel name.
+function message(error, fallback) {
+  return error?.message?.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "") || fallback;
+}
+
+// Pass `connecting` for actions that end by opening a server. Main closes this
+// window when they succeed, so success leaves the picker busy until it goes.
+async function withBusy(fn, connecting) {
+  if (busy) return;
+  setBusy(true);
   errorEl.textContent = "";
-  btn.disabled = true;
+  if (connecting) restoreLabel = showConnecting(connecting.button, connecting.label ?? connecting.button);
   try {
     await fn();
-  } catch (err) {
-    errorEl.textContent = err?.message ?? "Couldn't reach that server.";
-  } finally {
-    btn.disabled = false;
+    // Main returns without closing this window when the entry is already gone.
+    if (!connecting) release();
+    else setTimeout(() => { release(); refresh(); }, 3000);
+  } catch (error) {
+    release();
+    errorEl.textContent = message(error, connecting ? "Couldn't reach that server." : "Couldn't save that change.");
   }
 }
 
+// Rejects what no amount of guessing fixes. A bare host stays bare: main tries
+// https, then offers http (resolveServerUrl).
+function normalize(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error("Enter your server's address.");
+  const invalid = "That doesn't look like a valid address.";
+  const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed);
+  let url;
+  try {
+    url = new URL(hasScheme ? trimmed : `https://${trimmed}`);
+  } catch {
+    throw new Error(invalid);
+  }
+  // Chromium percent-encodes a space in a host instead of throwing.
+  if (url.hostname.includes("%")) throw new Error(invalid);
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("Use an https:// or http:// address.");
+  }
+  // Only the origin is saved; dropping a path silently would load the wrong thing.
+  if (!/^\/*$/.test(url.pathname)) {
+    throw new Error("Enter just the server address. Addresses with a path aren’t supported.");
+  }
+  return hasScheme ? url.origin : url.host;
+}
+
 hostedBtn.onclick = () =>
-  withBusy(hostedBtn, async () => {
-    await window.picker.addServer(HOSTED_URL, HOSTED_NAME);
-    setAdding(false);
-  });
+  withBusy(() => window.picker.addServer(HOSTED_URL, HOSTED_NAME), { button: hostedBtn });
 
 selfhostedBtn.onclick = () =>
-  withBusy(selfhostedBtn, async () => {
-    const url = urlInput.value.trim();
-    if (!url) throw new Error("Enter your server's address.");
-    await window.picker.addServer(url, nameInput.value.trim());
+  withBusy(async () => {
+    await window.picker.addServer(normalize(urlInput.value), nameInput.value.trim());
     urlInput.value = "";
     nameInput.value = "";
-    setAdding(false);
-  });
+  }, { button: selfhostedBtn });
 
 function h(tag, className, text) {
   const node = document.createElement(tag);
@@ -112,9 +177,12 @@ function renderServer(s) {
     "aria-label",
     `${s.name}, ${s.displayName ? `${s.displayName}, ` : ""}${account}, ${hostOf(s.url)}`,
   );
-  meta.onclick = () => window.picker.connectExisting(s.id);
+  meta.onclick = () =>
+    withBusy(() => window.picker.connectExisting(s.id), { button: meta, label: sub });
 
   const more = button("icon-btn more", "", () => {
+    // Re-rendering would drop the busy row's "Connecting…".
+    if (busy) return;
     openRow = openRow === s.id ? null : s.id;
     refresh();
   });
@@ -135,7 +203,7 @@ function renderActions(s) {
   const actions = h("div", "actions");
   const close = () => {
     openRow = null;
-    refresh();
+    return refresh();
   };
 
   const showMain = () => {
@@ -153,11 +221,13 @@ function renderActions(s) {
     const save = h("button", "chip primary-chip", "Save");
     save.type = "submit";
     form.append(input, save, button("chip", "Cancel", showMain));
-    form.onsubmit = async (event) => {
+    form.onsubmit = (event) => {
       event.preventDefault();
       if (!input.value.trim()) return;
-      await window.picker.renameServer(s.id, input.value);
-      close();
+      withBusy(async () => {
+        await window.picker.renameServer(s.id, input.value);
+        await close();
+      });
     };
     actions.replaceChildren(form);
     input.focus();
@@ -167,10 +237,12 @@ function renderActions(s) {
   const showRemove = () => {
     actions.replaceChildren(
       h("p", "confirm", `Remove ${s.name} from this computer? You'll need to sign in again to add it back.`),
-      button("chip danger-fill", "Remove", async () => {
-        await window.picker.removeServer(s.id);
-        close();
-      }),
+      button("chip danger-fill", "Remove", () =>
+        withBusy(async () => {
+          await window.picker.removeServer(s.id);
+          await close();
+        }),
+      ),
       button("chip", "Cancel", showMain),
     );
   };
@@ -179,8 +251,32 @@ function renderActions(s) {
   return actions;
 }
 
+let listed = false;
 async function refresh() {
-  const servers = await window.picker.listServers();
+  let servers;
+  try {
+    servers = await window.picker.listServers();
+  } catch (error) {
+    // The saved servers aren't gone, so no first-run cards: connecting from
+    // those would look like starting over.
+    if (!listed) {
+      headline.textContent = "Hasht";
+      tagline.textContent = "";
+      serversSection.hidden = true;
+      addSection.hidden = true;
+    }
+    errorEl.textContent = message(error, "Couldn't load your servers.");
+    retryBtn.hidden = false;
+    return;
+  } finally {
+    document.documentElement.classList.remove("loading");
+  }
+  listed = true;
+  if (!retryBtn.hidden) {
+    retryBtn.hidden = true;
+    errorEl.textContent = "";
+  }
+
   const hasServers = servers.length > 0;
 
   serversSection.hidden = !hasServers;
@@ -193,7 +289,7 @@ async function refresh() {
 
   // On first run, nudge toward the hosted option.
   if (!hasServers && !document.querySelector(".card.selected")) {
-    $("card-hosted").classList.add("selected");
+    selectCard($("card-hosted"));
   }
 
   if (openRow && !servers.some((s) => s.id === openRow)) openRow = null;
@@ -209,7 +305,27 @@ openAtLoginInput.onchange = async () => {
   openAtLoginInput.checked = (await window.picker.setOpenAtLogin(openAtLoginInput.checked)) === true;
 };
 
+retryBtn.onclick = () => {
+  errorEl.textContent = "";
+  refresh();
+};
+
 // A server window may have reported a sign-in or sign-out since this was drawn.
-window.addEventListener("focus", () => refresh());
+function refreshIfIdle() {
+  // Not mid-action or mid-edit: re-rendering would drop the pending state or a
+  // half-typed name.
+  if (document.visibilityState !== "visible" || busy || serversEl.querySelector(".rename, .confirm")) return;
+  refresh();
+}
+window.addEventListener("focus", refreshIfIdle);
+document.addEventListener("visibilitychange", refreshIfIdle);
+// History can bring this same document back, still busy from the connect that
+// left it.
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
+  release();
+  setAdding(false);
+  refresh();
+});
 
 refresh();
