@@ -22,39 +22,55 @@ concurrency:
   group: signed-macos-${{ inputs.channel || 'testflight' }}
   cancel-in-progress: false
 jobs:
-  build:
-    if: github.event_name != 'release' || github.event.release.prerelease
-    runs-on: macos-26
-    timeout-minutes: 60
-    env:
-      CSC_LINK: ${{ inputs.channel != 'direct' && secrets.MAC_APP_STORE_P12 || secrets.MAC_DEVELOPER_ID_P12 }}
-      CSC_KEY_PASSWORD: ${{ inputs.channel != 'direct' && secrets.MAC_APP_STORE_PASSWORD || secrets.MAC_DEVELOPER_ID_PASSWORD }}
-      CSC_INSTALLER_LINK: ${{ inputs.channel != 'direct' && secrets.MAC_INSTALLER_P12 || '' }}
-      CSC_INSTALLER_KEY_PASSWORD: ${{ secrets.MAC_INSTALLER_PASSWORD }}
-      MAS_PROFILE: ${{ secrets.MAC_APP_STORE_PROFILE }}
-      BUILD_CHANNEL: ${{ inputs.channel || 'testflight' }}
-      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-      UPLOAD_TO_APPLE: ${{ github.event_name == 'release' || inputs.upload }}
-      ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
-      ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
-      ASC_APP_ID: ${{ vars.ASC_MACOS_APP_ID }}
-      ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+  resolve:
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || github.event.release.prerelease
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
-      - name: Check signing prerequisites
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve reviewed release tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          EVENT_COMMIT: ${{ github.event_name == 'release' && github.sha || '' }}
+        run: |
+          commit=$(bash scripts/resolve-release-tag.sh "$RELEASE_TAG" "$EVENT_COMMIT")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    environment: release
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      BUILD_CHANNEL: ${{ inputs.channel || 'testflight' }}
+      RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+      UPLOAD_TO_APPLE: ${{ github.event_name == 'release' || inputs.upload }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+      - name: Resolve Apple build version
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
-            APPLE_VERSION="${BASH_REMATCH[1]}"
-            BUILD_VERSION="${RELEASE_TAG#v}"
-            if [ "$BUILD_CHANNEL" = testflight ]; then
-              BUILD_VERSION="${BASH_REMATCH[1]}"
-            fi
-          else
-            echo '::error::Release tag must look like v0.1.15 or v0.1.15-beta.4'; exit 1
+          APPLE_VERSION="${RELEASE_VERSION%%-*}"
+          BUILD_VERSION="$RELEASE_VERSION"
+          if [ "$BUILD_CHANNEL" = testflight ]; then
+            BUILD_VERSION="$APPLE_VERSION"
           fi
           echo "APPLE_VERSION=$APPLE_VERSION" >> "$GITHUB_ENV"
           echo "BUILD_VERSION=$BUILD_VERSION" >> "$GITHUB_ENV"
@@ -62,62 +78,47 @@ jobs:
           if [ "$UPLOAD_TO_APPLE" = true ]; then
             [ "$BUILD_CHANNEL" = testflight ] || { echo '::error::Only TestFlight packages can be uploaded to Apple'; exit 1; }
           fi
-          required=(CSC_LINK CSC_KEY_PASSWORD)
-          if [ "$BUILD_CHANNEL" = testflight ]; then
-            required+=(CSC_INSTALLER_LINK CSC_INSTALLER_KEY_PASSWORD MAS_PROFILE)
-          else
-            required+=(ASC_KEY_ID ASC_ISSUER_ID ASC_API_KEY_P8)
-          fi
-          if [ "$UPLOAD_TO_APPLE" = true ]; then
-            required+=(ASC_KEY_ID ASC_ISSUER_ID ASC_APP_ID ASC_API_KEY_P8)
-          fi
-          for name in "${required[@]}"; do
-            [ -n "${!name}" ] || { echo "::error::Missing signing configuration: $name"; exit 1; }
-          done
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
-          cache: npm
+          package-manager-cache: false
       - run: npm ci
       - name: Compile
         run: |
           npm pkg set version="$BUILD_VERSION"
           npm run build
-      - name: Prepare notarization API key
-        if: env.BUILD_CHANNEL == 'direct'
+      - name: Build signed TestFlight package
+        if: env.BUILD_CHANNEL == 'testflight'
+        env:
+          CSC_LINK: ${{ secrets.MAC_APP_STORE_P12 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_APP_STORE_PASSWORD }}
+          CSC_INSTALLER_LINK: ${{ secrets.MAC_INSTALLER_P12 }}
+          CSC_INSTALLER_KEY_PASSWORD: ${{ secrets.MAC_INSTALLER_PASSWORD }}
+          MAS_PROFILE: ${{ secrets.MAC_APP_STORE_PROFILE }}
         shell: bash
         run: |
           set -euo pipefail
+          for name in CSC_LINK CSC_KEY_PASSWORD CSC_INSTALLER_LINK CSC_INSTALLER_KEY_PASSWORD MAS_PROFILE; do
+            [ -n "${!name}" ] || { echo "::error::Missing signing configuration: $name"; exit 1; }
+          done
           umask 077
-          key_dir=$(mktemp -d "$RUNNER_TEMP/hasht-notary.XXXXXX")
-          echo "NOTARY_KEY_DIR=$key_dir" >> "$GITHUB_ENV"
-          printf '%s' "$ASC_API_KEY_P8" > "$key_dir/AuthKey_$ASC_KEY_ID.p8"
-          echo "APPLE_API_KEY=$key_dir/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
-          echo "APPLE_API_KEY_ID=$ASC_KEY_ID" >> "$GITHUB_ENV"
-          echo "APPLE_API_ISSUER=$ASC_ISSUER_ID" >> "$GITHUB_ENV"
-      - name: Build signed installers
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$BUILD_CHANNEL" = testflight ]; then
-            printf '%s' "$MAS_PROFILE" | base64 --decode > build/embedded.provisionprofile
-            npx electron-builder --config electron-builder.mas.yml --mac mas --universal --publish never --config.buildVersion="$BUILD_NUMBER" --config.mac.bundleShortVersion="$APPLE_VERSION"
-            pkgutil --check-signature release/mas-universal/*.pkg
-          else
-            # Empty installer links resolve to the project directory in electron-builder.
-            # DMG/ZIP distribution needs only the Developer ID Application identity.
-            unset CSC_INSTALLER_LINK CSC_INSTALLER_KEY_PASSWORD
-            npx electron-builder --mac --publish never --config.forceCodeSigning=true --config.mac.notarize=true --config.buildVersion="$BUILD_NUMBER" --config.mac.bundleShortVersion="$APPLE_VERSION"
-            for app in release/mac*/Hasht.app; do
-              short=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
-              build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")
-              [[ "$short" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid Apple marketing version'; exit 1; }
-              [[ "$build" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo 'Invalid Apple build version'; exit 1; }
-              codesign --verify --deep --strict --verbose=2 "$app"
-              xcrun stapler validate "$app"
-              spctl --assess --type execute --verbose=2 "$app"
-            done
-          fi
+          trap 'rm -f build/embedded.provisionprofile' EXIT
+          printf '%s' "$MAS_PROFILE" | base64 --decode > build/embedded.provisionprofile
+          unset MAS_PROFILE
+          npx --no-install electron-builder --config electron-builder.mas.yml --mac mas --universal --publish never --config.buildVersion="$BUILD_NUMBER" --config.mac.bundleShortVersion="$APPLE_VERSION"
+          pkgutil --check-signature release/mas-universal/*.pkg
+      - name: Build signed direct installers
+        if: env.BUILD_CHANNEL == 'direct'
+        env:
+          CSC_LINK: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_PASSWORD }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+        run: bash workflow/scripts/build-signed-macos.sh
+      - name: Verify direct installers
+        if: env.BUILD_CHANNEL == 'direct'
+        run: bash workflow/scripts/verify-macos-release.sh
       - name: Upload signed installers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -129,11 +130,10 @@ jobs:
           if-no-files-found: error
       - name: Upload to App Store Connect
         if: env.UPLOAD_TO_APPLE == 'true'
+        env:
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          ASC_APP_ID: ${{ vars.ASC_MACOS_APP_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
         shell: bash
-        run: bash scripts/upload-testflight.sh
-      - name: Remove provisioning profile
-        if: always()
-        run: rm -f build/embedded.provisionprofile
-      - name: Remove notarization API key
-        if: always() && env.NOTARY_KEY_DIR != ''
-        run: rm -rf "$NOTARY_KEY_DIR"
+        run: bash workflow/scripts/upload-testflight.sh
