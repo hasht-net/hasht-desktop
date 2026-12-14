@@ -40,7 +40,6 @@ export interface AuthResult {
  * The deprecated match code remains in the return shape for older frontends. */
 export async function beginBrowserSignIn(
   entry: ServerEntry,
-  confirm?: () => Promise<boolean>,
   options: BrowserSignInOptions = {},
 ): Promise<{ match_code: string }> {
   try { registerAppImageProtocol(); }
@@ -55,6 +54,7 @@ export async function beginBrowserSignIn(
     new URL("/api/auth/native/start", entry.url).toString(),
     {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ challenge, device_label: `Hasht on ${os.hostname()} (${os.platform()})` }),
     },
@@ -85,10 +85,6 @@ export async function beginBrowserSignIn(
   if (options.displayName) target.searchParams.set("display_name", options.displayName);
   // Personal details stay out of the query, and so out of server logs.
   if (options.register) target.hash = signupFragment(options);
-  if (confirm && !(await confirm())) {
-    pending.delete(request_id);
-    return { match_code };
-  }
   await shell.openExternal(target.toString());
 
   return { match_code };
@@ -143,6 +139,7 @@ async function redeem(
     new URL("/api/auth/native/exchange", handoff.serverUrl).toString(),
     {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         request_id: requestId,
