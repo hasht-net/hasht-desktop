@@ -524,17 +524,17 @@ async function resolveServerUrl(rawUrl: string): Promise<string> {
 
   let lastError: Error | undefined;
   for (const url of candidates) {
-    let resolvedUrl: string;
+    let resolved: Awaited<ReturnType<typeof verifyReachable>>;
     try {
-      resolvedUrl = await verifyReachable(url);
+      resolved = await verifyReachable(url);
     } catch (err) {
       lastError = err as Error;
       continue;
     }
-    if (resolvedUrl.startsWith("http://") && !(await confirmInsecure(resolvedUrl))) {
-      throw new Error("Cancelled — that server isn't serving HTTPS.");
+    if (resolved.insecureUrl && !(await confirmInsecure(resolved.insecureUrl))) {
+      throw new Error("Cancelled — the connection used HTTP.");
     }
-    return resolvedUrl;
+    return resolved.url;
   }
   throw lastError ?? new Error("Couldn't reach that server.");
 }
@@ -561,15 +561,16 @@ async function confirmInsecure(url: string): Promise<boolean> {
     buttons: ["Cancel", "Connect anyway"],
     defaultId: 0,
     cancelId: 0,
-    message: `${new URL(url).host} isn't serving HTTPS.`,
+    message: `HTTP was used to reach ${new URL(url).host}.`,
     detail:
-      "Your messages and login token would travel unencrypted, readable by anyone on the network path. Only continue on a network you trust.",
+      "Someone on the network could change where Hasht connects or read messages and login tokens sent over HTTP. Only continue on a network you trust.",
   });
   return response === 1;
 }
 
-async function verifyReachable(url: string): Promise<string> {
+async function verifyReachable(url: string): Promise<{ url: string; insecureUrl?: string }> {
   let finalUrl = new URL("/manifest.webmanifest", url).toString();
+  let insecureUrl = finalUrl.startsWith("http://") ? finalUrl : undefined;
   let status: number;
   try {
     status = await new Promise<number>((resolve, reject) => {
@@ -580,6 +581,7 @@ async function verifyReachable(url: string): Promise<string> {
           request.abort();
           return;
         }
+        if (new URL(redirectUrl).protocol === "http:") insecureUrl ??= redirectUrl;
         finalUrl = redirectUrl;
         request.followRedirect();
       });
@@ -597,7 +599,7 @@ async function verifyReachable(url: string): Promise<string> {
   if (status < 200 || status >= 300) {
     throw new Error(`Server responded with ${status} — check the URL.`);
   }
-  return new URL(finalUrl).origin + "/";
+  return { url: new URL(finalUrl).origin + "/", insecureUrl };
 }
 
 // Electron surfaces TLS problems as an opaque ERR_CERT_* string; spell out
