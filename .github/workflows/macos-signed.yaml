@@ -101,9 +101,8 @@ jobs:
           for name in CSC_LINK CSC_KEY_PASSWORD CSC_INSTALLER_LINK CSC_INSTALLER_KEY_PASSWORD MAS_PROFILE; do
             [ -n "${!name}" ] || { echo "::error::Missing signing configuration: $name"; exit 1; }
           done
-          umask 077
           trap 'rm -f build/embedded.provisionprofile' EXIT
-          printf '%s' "$MAS_PROFILE" | base64 --decode > build/embedded.provisionprofile
+          (umask 077; printf '%s' "$MAS_PROFILE" | base64 --decode > build/embedded.provisionprofile)
           unset MAS_PROFILE
           npx --no-install electron-builder --config electron-builder.mas.yml --mac mas --universal --publish never --config.buildVersion="$BUILD_NUMBER" --config.mac.bundleShortVersion="$APPLE_VERSION"
           pkgutil --check-signature release/mas-universal/*.pkg

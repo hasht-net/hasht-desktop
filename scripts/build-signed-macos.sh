@@ -8,13 +8,12 @@ for name in CSC_LINK CSC_KEY_PASSWORD ASC_API_KEY_P8 ASC_KEY_ID ASC_ISSUER_ID; d
   fi
 done
 
-umask 077
 key_dir=$(mktemp -d "${RUNNER_TEMP:?}/hasht-notary.XXXXXX")
 trap 'rm -rf "$key_dir"' EXIT
 export APPLE_API_KEY="$key_dir/AuthKey.p8"
 export APPLE_API_KEY_ID="$ASC_KEY_ID"
 export APPLE_API_ISSUER="$ASC_ISSUER_ID"
-printf '%s' "$ASC_API_KEY_P8" > "$APPLE_API_KEY"
+(umask 077; printf '%s' "$ASC_API_KEY_P8" > "$APPLE_API_KEY")
 unset ASC_API_KEY_P8 CSC_INSTALLER_LINK CSC_INSTALLER_KEY_PASSWORD
 
 npx --no-install electron-builder --mac --publish never \

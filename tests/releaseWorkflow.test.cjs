@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
@@ -12,6 +12,36 @@ function workspace(t) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   return cwd;
 }
+
+test("macOS signing protects the notarization key without restricting build output", (t) => {
+  const cwd = workspace(t);
+  writeFileSync(path.join(cwd, "npx"), `#!/bin/sh
+exec node -e 'const fs = require("node:fs");
+console.log((fs.statSync(process.env.APPLE_API_KEY).mode & 0o777).toString(8));
+fs.writeFileSync("app.asar", "fixture");'
+`, { mode: 0o755 });
+  const helper = path.resolve(__dirname, "../scripts/build-signed-macos.sh");
+  const result = spawnSync("bash", ["-c", 'umask 022; exec bash "$1"', "signing-test", helper], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${cwd}:${path.dirname(process.execPath)}:${process.env.PATH}`,
+      RUNNER_TEMP: cwd,
+      CSC_LINK: "fixture",
+      CSC_KEY_PASSWORD: "fixture",
+      ASC_API_KEY_P8: "fixture",
+      ASC_KEY_ID: "fixture",
+      ASC_ISSUER_ID: "fixture",
+      BUILD_VERSION: "1.2.3",
+      GITHUB_RUN_NUMBER: "1",
+      GITHUB_RUN_ATTEMPT: "1",
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "600");
+  assert.equal(statSync(path.join(cwd, "app.asar")).mode & 0o777, 0o644);
+});
 
 test("release tag must have a valid name and match a commit reachable from main", (t) => {
   const cwd = workspace(t);
