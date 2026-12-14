@@ -524,20 +524,17 @@ async function resolveServerUrl(rawUrl: string): Promise<string> {
 
   let lastError: Error | undefined;
   for (const url of candidates) {
-    let resolved: Awaited<ReturnType<typeof verifyReachable>>;
     try {
-      const page = await verifyReachable(url);
-      const root = new URL(page.url).origin + "/";
-      const manifest = await verifyReachable(new URL("/manifest.webmanifest", root).href);
-      resolved = { url: root, insecureUrl: page.insecureUrl ?? manifest.insecureUrl };
+      await verifyReachable(url);
     } catch (err) {
       lastError = err as Error;
       continue;
     }
-    if (resolved.insecureUrl && !(await confirmInsecure(resolved.insecureUrl))) {
-      throw new Error("Cancelled — the connection used HTTP.");
+    await verifyRootOrigin(url);
+    if (url.startsWith("http://") && !(await confirmInsecure(url))) {
+      throw new Error("Cancelled — that server isn't serving HTTPS.");
     }
-    return resolved.url;
+    return url;
   }
   throw lastError ?? new Error("Couldn't reach that server.");
 }
@@ -564,34 +561,42 @@ async function confirmInsecure(url: string): Promise<boolean> {
     buttons: ["Cancel", "Connect anyway"],
     defaultId: 0,
     cancelId: 0,
-    message: `HTTP was used to reach ${new URL(url).host}.`,
+    message: `${new URL(url).host} isn't serving HTTPS.`,
     detail:
-      "Someone on the network could change where Hasht connects or read messages and login tokens sent over HTTP. Only continue on a network you trust.",
+      "Your messages and login token would travel unencrypted, readable by anyone on the network path. Only continue on a network you trust.",
   });
   return response === 1;
 }
 
-async function verifyReachable(url: string): Promise<{ url: string; insecureUrl?: string }> {
-  let finalUrl = url;
-  let insecureUrl = url.startsWith("http://") ? url : undefined;
-  let status: number;
+async function verifyReachable(url: string): Promise<void> {
+  let res: Response;
   try {
-    status = await new Promise<number>((resolve, reject) => {
-      const request = net.request({ url: finalUrl, redirect: "manual", credentials: "omit" });
-      request.on("redirect", (_status, _method, redirectUrl) => {
-        if (!hasScheme(redirectUrl)) {
-          reject(new Error("The server redirected to a URL that isn't HTTP or HTTPS."));
-          request.abort();
-          return;
-        }
-        if (new URL(redirectUrl).protocol === "http:") insecureUrl ??= redirectUrl;
-        finalUrl = redirectUrl;
-        request.followRedirect();
+    res = await net.fetch(new URL("/manifest.webmanifest", url).toString(), {
+      method: "GET",
+    });
+  } catch (err) {
+    throw new Error(describeFetchFailure(url, err));
+  }
+  if (!res.ok) {
+    throw new Error(`Server responded with ${res.status} — check the URL.`);
+  }
+}
+
+async function verifyRootOrigin(url: string): Promise<void> {
+  let location: string | undefined;
+  try {
+    location = await new Promise<string | undefined>((resolve, reject) => {
+      const request = net.request({ url, redirect: "manual", credentials: "omit" });
+      request.on("redirect", (_status, _method, location) => {
+        resolve(location);
+        request.abort();
       });
       request.on("response", (response) => {
         response.on("error", reject);
-        response.on("data", () => {});
-        resolve(response.statusCode);
+        const { statusCode, headers } = response;
+        const location = statusCode >= 300 && statusCode < 400 ? headers.location : undefined;
+        resolve(Array.isArray(location) ? location[0] : location);
+        request.abort();
       });
       request.on("error", reject);
       request.end();
@@ -599,10 +604,14 @@ async function verifyReachable(url: string): Promise<{ url: string; insecureUrl?
   } catch (err) {
     throw new Error(describeFetchFailure(url, err));
   }
-  if (status < 200 || status >= 300) {
-    throw new Error(`Server responded with ${status} — check the URL.`);
+  if (!location) return;
+  const server = new URL(url);
+  const destination = new URL(location, server);
+  if (destination.origin === server.origin) return;
+  if (destination.protocol !== "http:" && destination.protocol !== "https:") {
+    throw new Error(`${server.host} redirects to a non-HTTP(S) address. Add the server's HTTP(S) address instead.`);
   }
-  return { url: finalUrl, insecureUrl };
+  throw new Error(`${server.host} redirects to ${destination.host}. Add ${destination.origin} instead.`);
 }
 
 // Electron surfaces TLS problems as an opaque ERR_CERT_* string; spell out
