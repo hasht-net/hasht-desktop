@@ -526,7 +526,10 @@ async function resolveServerUrl(rawUrl: string): Promise<string> {
   for (const url of candidates) {
     let resolved: Awaited<ReturnType<typeof verifyReachable>>;
     try {
-      resolved = await verifyReachable(url);
+      const page = await verifyReachable(url);
+      const root = new URL(page.url).origin + "/";
+      const manifest = await verifyReachable(new URL("/manifest.webmanifest", root).href);
+      resolved = { url: root, insecureUrl: page.insecureUrl ?? manifest.insecureUrl };
     } catch (err) {
       lastError = err as Error;
       continue;
@@ -569,8 +572,8 @@ async function confirmInsecure(url: string): Promise<boolean> {
 }
 
 async function verifyReachable(url: string): Promise<{ url: string; insecureUrl?: string }> {
-  let finalUrl = new URL("/manifest.webmanifest", url).toString();
-  let insecureUrl = finalUrl.startsWith("http://") ? finalUrl : undefined;
+  let finalUrl = url;
+  let insecureUrl = url.startsWith("http://") ? url : undefined;
   let status: number;
   try {
     status = await new Promise<number>((resolve, reject) => {
@@ -599,7 +602,7 @@ async function verifyReachable(url: string): Promise<{ url: string; insecureUrl?
   if (status < 200 || status >= 300) {
     throw new Error(`Server responded with ${status} — check the URL.`);
   }
-  return { url: new URL(finalUrl).origin + "/", insecureUrl };
+  return { url: finalUrl, insecureUrl };
 }
 
 // Electron surfaces TLS problems as an opaque ERR_CERT_* string; spell out

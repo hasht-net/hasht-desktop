@@ -8,7 +8,7 @@ const vm = require("node:vm");
 
 const entry = { id: "server", url: "https://chat.example.com/", name: "Chat" };
 
-async function setup({ dialogResponse = 1, manifestRedirects = [], failedProbes = [], windowsDir } = {}) {
+async function setup({ dialogResponse = 1, probeRedirects = {}, failedProbes = [], windowsDir } = {}) {
   const timeline = [];
   const windows = [];
   const writes = [];
@@ -70,7 +70,7 @@ async function setup({ dialogResponse = 1, manifestRedirects = [], failedProbes 
             request.emit("error", new Error("Probe failed"));
             return;
           }
-          const redirects = manifestRedirects.values();
+          const redirects = (probeRedirects[url] ?? []).values();
           request.followRedirect = () => {
             const { done, value } = redirects.next();
             if (done) request.emit("response", Object.assign(new EventEmitter(), { statusCode: 200 }));
@@ -225,25 +225,28 @@ test("approved browser sign-in fetches metadata and starts auth only after confi
   assert.deepEqual(writes, []);
 });
 
-test("picker onboarding stores and opens the final manifest redirect origin", async () => {
+test("picker onboarding stores the page's final origin, not the manifest CDN", async () => {
   const { event, invoke, openPicker, timeline, windows, writes } = await setup({
-    manifestRedirects: [
-      "https://alias.example.com/manifest-v2.webmanifest",
-      "https://canonical.example.com:8443/manifest.webmanifest",
-    ],
+    probeRedirects: {
+      "https://alias.example.com/": ["https://alias.example.com/home", "https://canonical.example.com:8443/chat"],
+      "https://canonical.example.com:8443/manifest.webmanifest": ["https://cdn.example.com/assets/manifest.webmanifest"],
+    },
   });
   const { webContents } = openPicker();
   const added = await invoke("picker:add-server", event(webContents), "https://alias.example.com/", "New");
   assert.equal(added.url, "https://canonical.example.com:8443/");
   assert.equal(windows.at(-1).webContents.mainFrame.url, added.url);
   assert.deepEqual(writes, [[added.url, "New"]]);
-  assert.deepEqual(timeline, [["probe", "https://alias.example.com/manifest.webmanifest"]]);
+  assert.deepEqual(timeline, [
+    ["probe", "https://alias.example.com/"],
+    ["probe", "https://canonical.example.com:8443/manifest.webmanifest"],
+  ]);
 });
 
 test("picker onboarding requires consent before saving an HTTP redirect destination", async () => {
   for (const dialogResponse of [0, 1]) {
     const { event, invoke, openPicker, timeline, writes } = await setup({
-      manifestRedirects: ["http://canonical.example.com/manifest.webmanifest"],
+      probeRedirects: { "https://alias.example.com/": ["http://canonical.example.com/"] },
       dialogResponse,
     });
     const { webContents } = openPicker();
@@ -251,7 +254,8 @@ test("picker onboarding requires consent before saving an HTTP redirect destinat
     if (dialogResponse === 0) await assert.rejects(add, /Cancelled/);
     else assert.equal((await add).url, "http://canonical.example.com/");
     assert.deepEqual(timeline, [
-      ["probe", "https://alias.example.com/manifest.webmanifest"],
+      ["probe", "https://alias.example.com/"],
+      ["probe", "http://canonical.example.com/manifest.webmanifest"],
       ["confirm", "HTTP was used to reach canonical.example.com.", null],
     ]);
     assert.deepEqual(writes, dialogResponse === 0 ? [] : [["http://canonical.example.com/", "New"]]);
@@ -260,15 +264,16 @@ test("picker onboarding requires consent before saving an HTTP redirect destinat
 
 test("picker onboarding requires consent even when an HTTP fallback redirects to HTTPS", async () => {
   const { event, invoke, openPicker, timeline, writes } = await setup({
-    manifestRedirects: ["https://canonical.example.com/manifest.webmanifest"],
-    failedProbes: ["https://alias.example.com/manifest.webmanifest"],
+    probeRedirects: { "http://alias.example.com/": ["https://canonical.example.com/"] },
+    failedProbes: ["https://alias.example.com/"],
     dialogResponse: 0,
   });
   const { webContents } = openPicker();
   await assert.rejects(invoke("picker:add-server", event(webContents), "alias.example.com", "New"), /Cancelled/);
   assert.deepEqual(timeline, [
-    ["probe", "https://alias.example.com/manifest.webmanifest"],
-    ["probe", "http://alias.example.com/manifest.webmanifest"],
+    ["probe", "https://alias.example.com/"],
+    ["probe", "http://alias.example.com/"],
+    ["probe", "https://canonical.example.com/manifest.webmanifest"],
     ["confirm", "HTTP was used to reach alias.example.com.", null],
   ]);
   assert.deepEqual(writes, []);
@@ -276,17 +281,41 @@ test("picker onboarding requires consent even when an HTTP fallback redirects to
 
 test("picker onboarding requires consent for an intermediate HTTP hop", async () => {
   const { event, invoke, openPicker, timeline, writes } = await setup({
-    manifestRedirects: [
-      "http://intermediate.example.com/manifest.webmanifest",
-      "https://canonical.example.com/manifest.webmanifest",
-    ],
+    probeRedirects: {
+      "https://alias.example.com/": ["http://intermediate.example.com/", "https://canonical.example.com/"],
+    },
     dialogResponse: 0,
   });
   const { webContents } = openPicker();
   await assert.rejects(invoke("picker:add-server", event(webContents), "https://alias.example.com/", "New"), /Cancelled/);
   assert.deepEqual(timeline, [
-    ["probe", "https://alias.example.com/manifest.webmanifest"],
+    ["probe", "https://alias.example.com/"],
+    ["probe", "https://canonical.example.com/manifest.webmanifest"],
     ["confirm", "HTTP was used to reach intermediate.example.com.", null],
   ]);
   assert.deepEqual(writes, []);
+});
+
+test("an HTTP manifest hop requires consent but doesn't change the saved HTTPS page origin", async () => {
+  for (const dialogResponse of [0, 1]) {
+    const { event, invoke, openPicker, timeline, writes } = await setup({
+      probeRedirects: {
+        "https://alias.example.com/manifest.webmanifest": [
+          "http://intermediate.example.com/manifest.webmanifest",
+          "https://cdn.example.com/manifest.webmanifest",
+        ],
+      },
+      dialogResponse,
+    });
+    const { webContents } = openPicker();
+    const add = invoke("picker:add-server", event(webContents), "https://alias.example.com/", "New");
+    if (dialogResponse === 0) await assert.rejects(add, /Cancelled/);
+    else assert.equal((await add).url, "https://alias.example.com/");
+    assert.deepEqual(timeline, [
+      ["probe", "https://alias.example.com/"],
+      ["probe", "https://alias.example.com/manifest.webmanifest"],
+      ["confirm", "HTTP was used to reach intermediate.example.com.", null],
+    ]);
+    assert.deepEqual(writes, dialogResponse === 0 ? [] : [["https://alias.example.com/", "New"]]);
+  }
 });
