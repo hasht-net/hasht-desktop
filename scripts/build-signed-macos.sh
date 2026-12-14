@@ -18,5 +18,6 @@ unset ASC_API_KEY_P8 CSC_INSTALLER_LINK CSC_INSTALLER_KEY_PASSWORD
 
 npx --no-install electron-builder --mac --publish never \
   --config.forceCodeSigning=true --config.mac.notarize=true \
+  --config.mac.artifactName='${productName}-${version}-${arch}.${ext}' \
   --config.mac.bundleShortVersion="${BUILD_VERSION%%-*}" \
   --config.buildVersion="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "$@"

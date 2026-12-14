@@ -43,6 +43,31 @@ fs.writeFileSync("app.asar", "fixture");'
   assert.equal(statSync(path.join(cwd, "app.asar")).mode & 0o777, 0o644);
 });
 
+test("macOS signing sets an explicit architecture suffix even for older tags", (t) => {
+  const cwd = workspace(t);
+  writeFileSync(path.join(cwd, "npx"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  const helper = path.resolve(__dirname, "../scripts/build-signed-macos.sh");
+  const result = spawnSync("bash", [helper], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${cwd}:${process.env.PATH}`,
+      RUNNER_TEMP: cwd,
+      CSC_LINK: "fixture",
+      CSC_KEY_PASSWORD: "fixture",
+      ASC_API_KEY_P8: "fixture",
+      ASC_KEY_ID: "fixture",
+      ASC_ISSUER_ID: "fixture",
+      BUILD_VERSION: "0.1.1",
+      GITHUB_RUN_NUMBER: "1",
+      GITHUB_RUN_ATTEMPT: "1",
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.split("\n").includes("--config.mac.artifactName=${productName}-${version}-${arch}.${ext}"));
+});
+
 test("release tag must have a valid name and match a commit reachable from main", (t) => {
   const cwd = workspace(t);
   const git = (...args) => execFileSync("git", [
