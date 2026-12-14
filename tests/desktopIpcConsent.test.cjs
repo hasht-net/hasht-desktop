@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -7,12 +8,13 @@ const vm = require("node:vm");
 
 const entry = { id: "server", url: "https://chat.example.com/", name: "Chat" };
 
-async function setup({ dialogResponse = 1 } = {}) {
+async function setup({ dialogResponse = 1, manifestRedirects = [] } = {}) {
   const timeline = [];
   const windows = [];
   const writes = [];
   const handlers = new Map();
   const appEvents = new Map();
+  const servers = [entry];
   let enabled = false;
   let offered = false;
 
@@ -27,6 +29,7 @@ async function setup({ dialogResponse = 1 } = {}) {
     loadFile(file) { this.loadURL(pathToFileURL(file).href); }
     isDestroyed() { return false; }
     isMinimized() { return false; }
+    close() {}
     focus() {}
     show() {}
     on() {}
@@ -49,15 +52,32 @@ async function setup({ dialogResponse = 1 } = {}) {
       showErrorBox(title, message) { assert.fail(`${title}: ${message}`); },
     },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler), on() {} },
-    net: { async fetch(url, options) {
-      timeline.push(["fetch", url, options?.redirect]);
-      return {
-        ok: true,
-        json: async () => url.endsWith("/instance-settings")
-          ? { app_name: "Other" }
-          : { request_id: "test-request", match_code: "TEST" },
-      };
-    } },
+    net: {
+      async fetch(url, options) {
+        timeline.push(["fetch", url, options?.redirect]);
+        return {
+          ok: true,
+          json: async () => url.endsWith("/instance-settings")
+            ? { app_name: "Other" }
+            : { request_id: "test-request", match_code: "TEST" },
+        };
+      },
+      request({ url }) {
+        const request = new EventEmitter();
+        request.end = () => {
+          timeline.push(["probe", url]);
+          const redirects = manifestRedirects.values();
+          request.followRedirect = () => {
+            const { done, value } = redirects.next();
+            if (done) request.emit("response", Object.assign(new EventEmitter(), { statusCode: 200 }));
+            else request.emit("redirect", 302, "GET", value);
+          };
+          request.followRedirect();
+        };
+        request.abort = () => {};
+        return request;
+      },
+    },
     session: { fromPartition: () => ({ setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }) },
     shell: { async openExternal(url) { timeline.push(["external", url]); } },
   };
@@ -65,8 +85,15 @@ async function setup({ dialogResponse = 1 } = {}) {
     electron,
     "./appImageProtocol": { registerAppImageProtocol() {} },
     "./serverStore": {
-      getActiveServer: () => entry, listServers: () => [entry], getWindowBounds() {}, normalizeUrl: (url) => url,
-      addServer(...args) { writes.push(args); }, getOpenAtLoginOffered: () => offered,
+      getActiveServer: () => entry, listServers: () => servers, getWindowBounds() {}, normalizeUrl: (url) => url,
+      hasScheme: (url) => /^https?:\/\//i.test(url), setActiveServer() {},
+      addServer(url, name) {
+        const server = { id: "added", url, name };
+        servers.push(server);
+        writes.push([url, name]);
+        return server;
+      },
+      getOpenAtLoginOffered: () => offered,
       setOpenAtLoginOffered() { offered = true; },
     },
     "./appMenu": { buildAppMenu() {} },
@@ -179,4 +206,37 @@ test("approved browser sign-in fetches metadata and starts auth only after confi
     ["external", "https://other.example.com/?native_auth=test-request"],
   ]);
   assert.deepEqual(writes, []);
+});
+
+test("picker onboarding stores and opens the final manifest redirect origin", async () => {
+  const { event, invoke, openPicker, timeline, windows, writes } = await setup({
+    manifestRedirects: [
+      "https://alias.example.com/manifest-v2.webmanifest",
+      "https://canonical.example.com:8443/manifest.webmanifest",
+    ],
+  });
+  const { webContents } = openPicker();
+  const added = await invoke("picker:add-server", event(webContents), "https://alias.example.com/", "New");
+  assert.equal(added.url, "https://canonical.example.com:8443/");
+  assert.equal(windows.at(-1).webContents.mainFrame.url, added.url);
+  assert.deepEqual(writes, [[added.url, "New"]]);
+  assert.deepEqual(timeline, [["probe", "https://alias.example.com/manifest.webmanifest"]]);
+});
+
+test("picker onboarding requires consent before saving an HTTP redirect destination", async () => {
+  for (const dialogResponse of [0, 1]) {
+    const { event, invoke, openPicker, timeline, writes } = await setup({
+      manifestRedirects: ["http://canonical.example.com/manifest.webmanifest"],
+      dialogResponse,
+    });
+    const { webContents } = openPicker();
+    const add = invoke("picker:add-server", event(webContents), "https://alias.example.com/", "New");
+    if (dialogResponse === 0) await assert.rejects(add, /Cancelled/);
+    else assert.equal((await add).url, "http://canonical.example.com/");
+    assert.deepEqual(timeline, [
+      ["probe", "https://alias.example.com/manifest.webmanifest"],
+      ["confirm", "canonical.example.com isn't serving HTTPS.", null],
+    ]);
+    assert.deepEqual(writes, dialogResponse === 0 ? [] : [["http://canonical.example.com/", "New"]]);
+  }
 });

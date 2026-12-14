@@ -524,17 +524,17 @@ async function resolveServerUrl(rawUrl: string): Promise<string> {
 
   let lastError: Error | undefined;
   for (const url of candidates) {
+    let resolvedUrl: string;
     try {
-      await verifyReachable(url);
-      // Falling back is a downgrade the user never asked for — they typed no
-      // scheme — so make dropping TLS their decision, not ours.
-      if (url.startsWith("http://") && !(await confirmInsecure(url))) {
-        throw new Error("Cancelled — that server isn't serving HTTPS.");
-      }
-      return url;
+      resolvedUrl = await verifyReachable(url);
     } catch (err) {
       lastError = err as Error;
+      continue;
     }
+    if (resolvedUrl.startsWith("http://") && !(await confirmInsecure(resolvedUrl))) {
+      throw new Error("Cancelled — that server isn't serving HTTPS.");
+    }
+    return resolvedUrl;
   }
   throw lastError ?? new Error("Couldn't reach that server.");
 }
@@ -568,21 +568,39 @@ async function confirmInsecure(url: string): Promise<boolean> {
   return response === 1;
 }
 
-async function verifyReachable(url: string): Promise<void> {
-  let res: Response;
+async function verifyReachable(url: string): Promise<string> {
+  let finalUrl = new URL("/manifest.webmanifest", url).toString();
+  let status: number;
   try {
-    res = await net.fetch(new URL("/manifest.webmanifest", url).toString(), {
-      method: "GET",
+    status = await new Promise<number>((resolve, reject) => {
+      const request = net.request({ url: finalUrl, redirect: "manual", credentials: "omit" });
+      request.on("redirect", (_status, _method, redirectUrl) => {
+        if (!hasScheme(redirectUrl)) {
+          reject(new Error("The server redirected to a URL that isn't HTTP or HTTPS."));
+          request.abort();
+          return;
+        }
+        finalUrl = redirectUrl;
+        request.followRedirect();
+      });
+      request.on("response", (response) => {
+        response.on("error", reject);
+        response.on("data", () => {});
+        resolve(response.statusCode);
+      });
+      request.on("error", reject);
+      request.end();
     });
   } catch (err) {
     throw new Error(describeFetchFailure(url, err));
   }
-  if (!res.ok) {
-    throw new Error(`Server responded with ${res.status} — check the URL.`);
+  if (status < 200 || status >= 300) {
+    throw new Error(`Server responded with ${status} — check the URL.`);
   }
+  return new URL(finalUrl).origin + "/";
 }
 
-// net.fetch surfaces TLS problems as an opaque ERR_CERT_* string; spell out
+// Electron surfaces TLS problems as an opaque ERR_CERT_* string; spell out
 // what a self-signed cert means so the user has something to act on.
 function describeFetchFailure(url: string, err: unknown): string {
   const detail = err instanceof Error ? err.message : String(err);
