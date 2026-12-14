@@ -8,7 +8,7 @@ const vm = require("node:vm");
 
 const entry = { id: "server", url: "https://chat.example.com/", name: "Chat" };
 
-async function setup({ dialogResponse = 1, manifestRedirects = [] } = {}) {
+async function setup({ dialogResponse = 1, manifestRedirects = [], windowsDir } = {}) {
   const timeline = [];
   const windows = [];
   const writes = [];
@@ -111,7 +111,9 @@ async function setup({ dialogResponse = 1, manifestRedirects = [] } = {}) {
     const dir = path.join(__dirname, "../dist/main");
     const exports = {};
     vm.runInNewContext(readFileSync(path.join(dir, `${file}.js`), "utf8"), {
-      exports, URL, URLSearchParams, console, __dirname: dir, process: { platform: "linux", argv: [] },
+      exports, URL, URLSearchParams, console,
+      __dirname: file === "windows" && windowsDir ? windowsDir : dir,
+      process: { platform: "linux", argv: [] },
       require: (name) => mocks[name] ?? require(name.startsWith(".") ? path.join(dir, name) : name),
     });
     return exports;
@@ -164,6 +166,16 @@ test("the picker bridge requires the local picker document and top frame", async
   assert.equal(invoke("picker:set-open-at-login", event(webContents), true), true);
   assert.deepEqual(writes, [true]);
   assert.deepEqual(timeline, []);
+});
+
+test("picker IPC accepts Chromium's spelling of a bundled path containing brackets", async () => {
+  const windowsDir = path.resolve(__dirname, "../Hasht [Test]/dist/main");
+  const { event, invoke, openPicker } = await setup({ windowsDir });
+  const { webContents } = openPicker();
+  const encoded = webContents.mainFrame.url;
+  assert.match(encoded, /%5BTest%5D/);
+  webContents.mainFrame.url = encoded.replace("%5BTest%5D", "[Test]");
+  assert.equal(invoke("picker:open-at-login", event(webContents)), false);
 });
 
 test("Open at Login from a server confirms a device-wide change and remembers a canceled offer", async () => {

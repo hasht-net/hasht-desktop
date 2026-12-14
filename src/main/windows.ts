@@ -9,7 +9,7 @@ import {
   shell,
 } from "electron";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import type { ServerEntry } from "./serverStore";
 import {
   getActiveServer,
@@ -64,7 +64,6 @@ const threadWindows = new Map<string, BrowserWindow>();
 const THREAD_PATH = /^\/threads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 let pickerWindow: BrowserWindow | null = null;
 const pickerPath = path.join(__dirname, "../../src/renderer-picker/picker.html");
-const pickerUrl = pathToFileURL(pickerPath).href;
 let isQuitting = false;
 const focusedServerIds = new Set<string>();
 let activatingWindows = false;
@@ -84,7 +83,16 @@ export function serverPageForIpc({ sender, senderFrame }: IpcSender): ServerPage
 
 export function fromPicker({ sender, senderFrame }: IpcSender): boolean {
   return !!senderFrame && sender === pickerWindow?.webContents &&
-    senderFrame === sender.mainFrame && senderFrame.url === pickerUrl;
+    senderFrame === sender.mainFrame && isPickerUrl(senderFrame.url);
+}
+
+function isPickerUrl(url: string): boolean {
+  try {
+    const candidate = new URL(url);
+    return !candidate.search && !candidate.hash && fileURLToPath(candidate) === pickerPath;
+  } catch {
+    return false;
+  }
 }
 
 // One BrowserWindow + one isolated session partition per server (matches
@@ -439,10 +447,10 @@ export function openPickerWindow(): BrowserWindow {
   // script runs), which broke the picker outright.
   pickerWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   pickerWindow.webContents.on("will-navigate", (event) => {
-    if (event.url !== pickerUrl) event.preventDefault();
+    if (!isPickerUrl(event.url)) event.preventDefault();
   });
   pickerWindow.webContents.on("will-redirect", (event) => {
-    if (event.isMainFrame && event.url !== pickerUrl) event.preventDefault();
+    if (event.isMainFrame && !isPickerUrl(event.url)) event.preventDefault();
   });
   pickerWindow.loadFile(pickerPath);
   pickerWindow.on("closed", () => (pickerWindow = null));
