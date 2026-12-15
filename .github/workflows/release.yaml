@@ -15,7 +15,7 @@ name: "Release"
 # produce a .app, Windows for NSIS), shipping both x86_64 and arm64.
 #
 # macOS builds require Developer ID signing and Apple notarization.
-# Windows signing remains unconfigured.
+# Windows NSIS and Linux AppImage require independent publisher signing.
 
 on:
   release:
@@ -35,17 +35,22 @@ permissions:
 
 jobs:
   resolve:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       commit: ${{ steps.meta.outputs.commit }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          node-version: 22.24.0
+          package-manager-cache: false
       - name: Resolve version and commit
         id: meta
         env:
@@ -74,18 +79,18 @@ jobs:
       BUILD_VERSION: ${{ needs.resolve.outputs.version }}
       COMMIT: ${{ needs.resolve.outputs.commit }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.workflow_sha }}
           path: workflow
           persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 22
+          node-version: 22.24.0
           package-manager-cache: false
       - run: npm ci
       - name: Stamp version and compile
@@ -119,6 +124,7 @@ jobs:
   build:
     name: "Build (${{ matrix.os }})"
     needs: resolve
+    environment: release
     runs-on: ${{ matrix.os }}
     strategy:
       # Don't let one platform failing throw away the other's artifacts.
@@ -128,24 +134,24 @@ jobs:
           # One runner per platform, each producing both architectures — the
           # arch lists in electron-builder.yml drive that, and they take
           # precedence over any --x64/--arm64 CLI flag.
-          - os: windows-latest
+          - os: windows-2025
             platform: win
           # x86_64 deliberately, even though this builds the arm64 packages
           # too: electron-builder's bundled fpm is x86-only
           # (fpm-1.9.3-2.3.1-linux-x86), so deb and rpm cannot be built on an
           # arm64 host at all. It cross-builds arm64 packages happily.
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             platform: linux
 
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 22
+          node-version: 22.24.0
           package-manager-cache: false
 
       # fpm shells out to rpmbuild, which isn't on GitHub's Ubuntu image.
@@ -166,17 +172,51 @@ jobs:
       - name: "Compile"
         run: npm run build
 
-      - name: "Build ${{ matrix.platform }}"
+      - name: "Build Linux packages"
+        if: matrix.platform == 'linux'
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-          PLATFORM: ${{ matrix.platform }}
           SHORT_SHA: ${{ needs.resolve.outputs.short_sha }}
           COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
-          npx --no-install electron-builder "--$PLATFORM" --publish never \
-            --config.artifactName='${productName}-${version}-'"$SHORT_SHA-$PLATFORM"'-${arch}.${ext}' \
+          npx --no-install electron-builder --linux --publish never \
+            --config.artifactName='${productName}-${version}-'"$SHORT_SHA-linux"'-${arch}.${ext}' \
             --config.extraMetadata.commit="$COMMIT"
+
+      - name: "Sign AppImage updater artifacts"
+        if: matrix.platform == 'linux'
+        env:
+          APPIMAGE_SIGNING_PRIVATE_KEY: ${{ secrets.APPIMAGE_SIGNING_PRIVATE_KEY }}
+          BUILD_VERSION: ${{ needs.resolve.outputs.version }}
+        run: node scripts/sign-appimage-updates.cjs
+
+      - name: "Build signed Windows NSIS installers"
+        if: matrix.platform == 'win'
+        shell: bash
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          WIN_PUBLISHER_NAME: ${{ secrets.WIN_PUBLISHER_NAME }}
+          SHORT_SHA: ${{ needs.resolve.outputs.short_sha }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+          for name in WIN_CSC_LINK WIN_CSC_KEY_PASSWORD WIN_PUBLISHER_NAME; do
+            [[ -n "${!name}" ]] || { echo "Missing $name" >&2; exit 1; }
+          done
+          npx --no-install electron-builder --win --publish never \
+            --config.forceCodeSigning=true \
+            --config.win.signtoolOptions.publisherName="$WIN_PUBLISHER_NAME" \
+            --config.artifactName='${productName}-${version}-'"$SHORT_SHA-win"'-${arch}.${ext}' \
+            --config.extraMetadata.commit="$COMMIT"
+
+      - name: "Verify Windows publisher and NSIS metadata"
+        if: matrix.platform == 'win'
+        env:
+          WIN_PUBLISHER_NAME: ${{ secrets.WIN_PUBLISHER_NAME }}
+          BUILD_VERSION: ${{ needs.resolve.outputs.version }}
+        run: node scripts/verify-windows-release.cjs
 
       - name: "Upload installers and updater metadata"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -186,6 +226,7 @@ jobs:
           path: |
             release/*.exe
             release/*.AppImage
+            release/*.AppImage.sig
             release/*.deb
             release/*.rpm
             release/*.tar.gz
@@ -199,7 +240,7 @@ jobs:
     environment: release
     permissions:
       contents: write
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -227,6 +268,10 @@ jobs:
              -f installers/installers-linux/latest-linux.yml &&
              -f installers/installers-linux/latest-linux-arm64.yml &&
              ${#assets[@]} -gt 0 ]]
+          for arch in x86_64 arm64; do
+            images=(installers/installers-linux/*-"$arch".AppImage)
+            [[ ${#images[@]} == 1 && -f "${images[0]}" && -f "${images[0]}.sig" ]]
+          done
           gh release upload --clobber -- "$RELEASE_TAG" "${assets[@]}"
           gh release upload --clobber -- "$RELEASE_TAG" "${metadata[@]}"
 
@@ -237,7 +282,7 @@ jobs:
     name: "Publish AUR package"
     needs: [resolve, publish]
     if: github.event_name == 'release'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container: archlinux:base-devel
     steps:
       # --disable-sandbox: pacman's download sandbox fails to initialise in
@@ -261,7 +306,7 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
