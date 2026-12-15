@@ -9,7 +9,7 @@ const code = ts.transpileModule(fs.readFileSync('src/main/tray.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText;
 
-function load(platform) {
+function load(platform, callbacks = {}) {
   let tray;
   const overlays = [];
   const badges = [];
@@ -28,7 +28,7 @@ function load(platform) {
           constructor(image) { tray = this; this.image = image; }
           setImage(image) { this.image = image; }
           setToolTip(text) { this.tooltip = text; }
-          setContextMenu() {}
+          setContextMenu(menu) { this.menu = menu; }
           on() {}
         },
         Menu: { buildFromTemplate: (items) => items },
@@ -45,9 +45,33 @@ function load(platform) {
       return require(name);
     },
   });
-  exports.initTray({ openAtLogin: () => null, readyUpdateVersion: () => null });
+  exports.initTray({
+    openAtLogin: () => null,
+    readyUpdateVersion: () => null,
+    prereleaseUpdates: () => null,
+    ...callbacks,
+  });
   return { ...exports, tray, overlays, badges };
 }
+
+const betaItem = (tray) => tray.menu.find((entry) => entry.label === 'Include Beta Updates');
+
+test('Include Beta Updates is hidden when the build does not update itself', () => {
+  assert.equal(betaItem(load('darwin').tray), undefined);
+});
+
+test('Include Beta Updates reflects and toggles the prerelease track', () => {
+  const toggles = [];
+  const { tray } = load('darwin', {
+    prereleaseUpdates: () => true,
+    onTogglePrereleaseUpdates: (enabled) => toggles.push(enabled),
+  });
+  const entry = betaItem(tray);
+  assert.equal(entry.type, 'checkbox');
+  assert.equal(entry.checked, true);
+  entry.click({ checked: false });
+  assert.deepEqual(toggles, [false]);
+});
 
 test('macOS uses template images for normal, unread and cleared states', () => {
   const item = load('darwin');

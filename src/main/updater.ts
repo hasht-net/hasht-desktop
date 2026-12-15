@@ -25,11 +25,13 @@ interface Persisted {
   /** First time any pending update was seen; kept across newer releases. */
   availableSince: number | null;
   queued: boolean;
+  /** The user's explicit track; null follows the running build (see `defaultPrerelease`). */
+  prerelease?: boolean | null;
 }
 
 const store = new Store<{ updater: Persisted }>({
   name: "updater",
-  defaults: { updater: { lastCheckAt: 0, availableSince: null, queued: false } },
+  defaults: { updater: { lastCheckAt: 0, availableSince: null, queued: false, prerelease: null } },
 });
 
 let state: UpdateState = "none";
@@ -51,9 +53,7 @@ export function initAutoUpdater(onStateChange: () => void): void {
   // The update is staged on disk and swapped in on the next quit, so a user
   // who never restarts from the window bar still ends up current.
   autoUpdater.autoInstallOnAppQuit = true;
-  // Keep users on the track they opted into: a 0.1.0-beta.1 build should
-  // keep seeing betas, a stable build should never be pulled onto one.
-  autoUpdater.allowPrerelease = app.getVersion().includes("-");
+  autoUpdater.allowPrerelease = receivesPrereleases();
 
   autoUpdater.on("update-available", (info) => found(info.version));
   autoUpdater.on("update-not-available", () => {
@@ -76,6 +76,41 @@ export function initAutoUpdater(onStateChange: () => void): void {
 
 export function getUpdateState(): { state: UpdateState; version: string | null } {
   return { state, version };
+}
+
+/** Whether checks include GitHub prereleases; null when this build doesn't self-update. */
+export function prereleaseUpdates(): boolean | null {
+  if (process.mas || !isUpdatable()) return null;
+  return receivesPrereleases();
+}
+
+/**
+ * Switches between the latest stable release and prereleases, then checks
+ * again on the new track. Leaving prereleases never downgrades: a beta build
+ * stays put until a stable release newer than it ships.
+ */
+export function setPrereleaseUpdates(enabled: boolean): void {
+  if (process.mas || !isUpdatable()) return;
+  // Stored even when it matches the build's default, so installing a beta
+  // doesn't silently flip a user who chose stable (or the reverse).
+  store.set("updater", { ...persisted(), prerelease: enabled });
+  autoUpdater.allowPrerelease = enabled;
+  // A pending offer came from the other track and may not exist on this one.
+  // A download already underway or staged is kept.
+  if (state === "available" || state === "queued") {
+    store.set("updater", { ...persisted(), availableSince: null, queued: false });
+    setState("none", null);
+  } else {
+    onChange();
+  }
+  void check();
+}
+
+// Without an explicit choice, keep users on the track their build came from:
+// a 0.1.0-beta.1 build keeps seeing betas, a stable build is never pulled
+// onto one.
+function receivesPrereleases(): boolean {
+  return persisted().prerelease ?? app.getVersion().includes("-");
 }
 
 /** Legacy bridge name: clicking the window bar requests an immediate download. */

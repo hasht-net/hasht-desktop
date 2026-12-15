@@ -43,6 +43,9 @@ release.
   Checks at launch and at most daily after; automatic downloads wait until the user
   is away (idle, plugged in, no audio). Explicit window-bar downloads start immediately. The page's window bar shows the
   state via `getUpdateState` / `queueUpdate` / `installUpdate`.
+  "Include Beta Updates" (tray and app menu) switches `allowPrerelease`;
+  without an explicit choice, the build's own version decides (a `-beta`
+  build follows prereleases). Turning it off never downgrades.
 - `src/main/loginItem.ts` — "Open at Login" (tray, macOS app menu, picker, and
   the page's settings and one-time offer via `chatDesktop`; the offer is
   remembered per device in `serverStore`). Server pages need native confirmation

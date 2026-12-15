@@ -9,6 +9,9 @@ interface TrayCallbacks {
   onCheckForUpdates: () => void;
   readyUpdateVersion: () => string | null;
   onInstallUpdate: () => void;
+  /** null when this build doesn't update itself. */
+  prereleaseUpdates: () => boolean | null;
+  onTogglePrereleaseUpdates: (enabled: boolean) => void;
   /** null when this build can't register a login item. */
   openAtLogin: () => boolean | null;
   onToggleOpenAtLogin: (enabled: boolean) => void;
@@ -117,6 +120,17 @@ function openAtLoginItems(opts: TrayCallbacks) {
   }];
 }
 
+function prereleaseItems(opts: TrayCallbacks) {
+  const checked = opts.prereleaseUpdates();
+  if (checked === null) return [];
+  return [{
+    label: "Include Beta Updates",
+    type: "checkbox" as const,
+    checked,
+    click: (item: Electron.MenuItem) => opts.onTogglePrereleaseUpdates(item.checked),
+  }];
+}
+
 function rebuildMenu(opts: TrayCallbacks): void {
   if (!tray) return;
   const servers: ServerEntry[] = listServers();
@@ -138,6 +152,7 @@ function rebuildMenu(opts: TrayCallbacks): void {
     { type: "separator" as const },
     ...openAtLoginItems(opts),
     { label: "Check for Updates…", click: opts.onCheckForUpdates },
+    ...prereleaseItems(opts),
     ...(opts.readyUpdateVersion()
       ? [{ label: "Restart to Install Update", click: opts.onInstallUpdate }]
       : []),
