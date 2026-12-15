@@ -13,7 +13,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 function load({
   platform = 'darwin', mas = false, packaged = true, version = '0.1.15-beta.4', response = 0, appImage = false,
-  idle = 'idle', online = true, battery = false, audible = false, saved,
+  idle = 'idle', online = true, battery = false, audible = false, saved, trustedPublisher = true,
 } = {}) {
   const calls = [];
   const timers = [];
@@ -51,6 +51,13 @@ function load({
         set(key, value) { data = { ...data, [key]: value }; }
       } };
       if (name === 'electron-updater') return { autoUpdater: updater };
+      if (name === './appImageUpdater') return {
+        loadAppImagePublisher: () => trustedPublisher ? {} : null,
+        VerifiedAppImageUpdater: class { constructor() { return updater; } },
+      };
+      if (name === './windowsUpdater') return {
+        VerifiedNsisUpdater: class { constructor() { return updater; } },
+      };
       if (name === './windows') return {
         setQuitting: value => calls.push(`quitting:${value}`),
         getAllServerWindows: () => [win],
@@ -252,6 +259,31 @@ test('development and package-manager installs do not auto-update; AppImage does
   const app = load({ platform: 'linux', appImage: true });
   app.init();
   assert.equal(app.timers.length, 2);
+});
+
+test('AppImage without a trusted publisher key does not check or install updates', async () => {
+  const app = load({ platform: 'linux', appImage: true, trustedPublisher: false });
+  app.init();
+  assert.equal(app.prereleaseUpdates(), null);
+  assert.deepEqual(app.timers, []);
+  await app.checkForUpdatesFromMenu();
+  app.installUpdate();
+  assert.deepEqual(app.calls, [
+    'This AppImage cannot verify publisher signatures. Download an up-to-date AppImage from Hasht.',
+  ]);
+});
+
+test('AppImage download rejected by publisher verification restores the offer', async () => {
+  const app = load({ platform: 'linux', appImage: true });
+  app.init();
+  app.updater.downloadUpdate = async () => { throw new Error('AppImage publisher mismatch'); };
+  app.updater.emit('update-available', { version: '0.1.16' });
+  app.queueUpdate();
+  assert.equal(app.state(), 'downloading');
+  await settle();
+  assert.equal(app.state(), 'available');
+  app.installUpdate();
+  assert.deepEqual(app.calls, []);
 });
 
 for (const platform of ['win32', 'darwin']) {

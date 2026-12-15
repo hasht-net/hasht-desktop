@@ -1,7 +1,9 @@
 import { app, dialog, net, powerMonitor } from "electron";
 import Store from "electron-store";
-import { autoUpdater } from "electron-updater";
+import { autoUpdater as defaultUpdater, type AppUpdater } from "electron-updater";
+import { loadAppImagePublisher, VerifiedAppImageUpdater } from "./appImageUpdater";
 import { getAllServerPageWindows, getAllServerWindows, setQuitting } from "./windows";
+import { VerifiedNsisUpdater } from "./windowsUpdater";
 
 export type UpdateState = "none" | "available" | "queued" | "downloading" | "ready";
 
@@ -37,6 +39,8 @@ const store = new Store<{ updater: Persisted }>({
 let state: UpdateState = "none";
 let version: string | null = null;
 let onChange: () => void = () => {};
+let autoUpdater: AppUpdater;
+let appImagePublisher: ReturnType<typeof loadAppImagePublisher> | undefined;
 
 // Auto-updates against the GitHub releases the release workflow publishes.
 // The feed URL comes from electron-builder.yml's `publish` block, baked into
@@ -45,6 +49,8 @@ export function initAutoUpdater(onStateChange: () => void): void {
   // App Store and TestFlight own updates for sandboxed MAS builds.
   if (process.mas) return;
   if (!isUpdatable()) return;
+  autoUpdater = process.platform === "win32" ? new VerifiedNsisUpdater()
+    : appImagePublisher ? new VerifiedAppImageUpdater(appImagePublisher) : defaultUpdater;
   onChange = onStateChange;
 
   // Signed macOS ZIP updates are staged by Squirrel.Mac, which validates the
@@ -145,6 +151,13 @@ export async function checkForUpdatesFromMenu(): Promise<void> {
     return;
   }
   if (!isUpdatable()) {
+    if (process.platform === "linux" && process.env.APPIMAGE && app.isPackaged) {
+      await dialog.showMessageBox({
+        type: "info",
+        message: "This AppImage cannot verify publisher signatures. Download an up-to-date AppImage from Hasht.",
+      });
+      return;
+    }
     await dialog.showMessageBox({
       type: "info",
       message: "This build updates through your package manager.",
@@ -284,7 +297,11 @@ function isUpdatable(): boolean {
   // and the AUR package are owned by apt/dnf/pacman, and swapping the binary
   // out from under a package manager leaves it describing files that no longer
   // match. Those users update through their distro instead.
-  if (process.platform === "linux" && !process.env.APPIMAGE) return false;
+  if (process.platform === "linux") {
+    if (!process.env.APPIMAGE) return false;
+    if (appImagePublisher === undefined) appImagePublisher = loadAppImagePublisher();
+    return appImagePublisher !== null;
+  }
 
   return true;
 }

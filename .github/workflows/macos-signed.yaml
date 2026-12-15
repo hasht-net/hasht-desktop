@@ -24,12 +24,12 @@ concurrency:
 jobs:
   resolve:
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || github.event.release.prerelease
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       commit: ${{ steps.tag.outputs.commit }}
       version: ${{ steps.tag.outputs.version }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: refs/heads/main
           fetch-depth: 0
@@ -54,11 +54,11 @@ jobs:
       RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
       UPLOAD_TO_APPLE: ${{ github.event_name == 'release' || inputs.upload }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.workflow_sha }}
           path: workflow
@@ -80,7 +80,7 @@ jobs:
           fi
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 22
+          node-version: 22.24.0
           package-manager-cache: false
       - run: npm ci
       - name: Compile
