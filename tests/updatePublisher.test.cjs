@@ -75,6 +75,38 @@ test("AppImage authenticates the digest, release and architecture before staging
   assert.throws(() => signing.updateSigningPayload("appimage", version, "arm64", asset, sha512), /Invalid appimage/);
 });
 
+test("release skips detached signing only with the checked-in placeholder and no secret", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "hasht-update-signing-"));
+  t.after(() => rmSync(cwd, { force: true, recursive: true }));
+  mkdirSync(join(cwd, "build"));
+  const publicPem = join(cwd, "build/update-signing-public.pem");
+  const placeholder = "Replace this file with the Ed25519 public key before publishing desktop updates.\r\n" +
+    "See docs/desktop-update-signing.md.\r\n";
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const privatePem = privateKey.export({ format: "pem", type: "pkcs8" });
+  const run = (platform, secret) => spawnSync(process.execPath, [
+    join(__dirname, "../scripts/sign-desktop-updates.cjs"), platform,
+  ], { cwd, encoding: "utf8", env: { ...process.env, APPIMAGE_SIGNING_PRIVATE_KEY: secret } });
+
+  writeFileSync(publicPem, placeholder);
+  for (const platform of ["linux", "win"]) {
+    const unsigned = run(platform, "");
+    assert.equal(unsigned.status, 0, unsigned.stderr);
+    assert.match(unsigned.stdout, /::warning::.*skipping detached signatures/);
+  }
+  const missingPublic = run("linux", privatePem);
+  assert.equal(missingPublic.status, 1);
+  assert.match(missingPublic.stderr, /placeholder before signing/);
+
+  writeFileSync(publicPem, publicKey.export({ format: "pem", type: "spki" }));
+  const missingSecret = run("win", "");
+  assert.equal(missingSecret.status, 1);
+  assert.match(missingSecret.stderr, /Missing APPIMAGE_SIGNING_PRIVATE_KEY/);
+
+  writeFileSync(publicPem, "invalid public key");
+  assert.equal(run("linux", "").status, 1);
+});
+
 for (const [platform, kind] of [["linux", "appimage"], ["win", "nsis"]]) {
   test(`${kind} release signs both architecture assets only if the on-disk digests match`, (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "hasht-update-signing-"));

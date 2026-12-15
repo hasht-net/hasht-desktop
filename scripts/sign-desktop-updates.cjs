@@ -5,12 +5,22 @@ const { pathToFileURL } = require("node:url");
 const { parseUpdateInfo } = require("electron-updater/out/providers/Provider");
 const { updateDigest, updateSigningPayload } = require("../dist/main/updateSigning.js");
 
+const placeholder = "Replace this file with the Ed25519 public key before publishing desktop updates.\n" +
+  "See docs/desktop-update-signing.md.";
+
 async function main() {
   const platform = process.argv[2];
   if (platform !== "linux" && platform !== "win") throw new Error("Expected linux or win");
-  if (!process.env.APPIMAGE_SIGNING_PRIVATE_KEY) throw new Error("Missing APPIMAGE_SIGNING_PRIVATE_KEY");
-  const privateKey = createPrivateKey(process.env.APPIMAGE_SIGNING_PRIVATE_KEY);
-  const publicKey = createPublicKey(readFileSync("build/update-signing-public.pem"));
+  const privatePem = process.env.APPIMAGE_SIGNING_PRIVATE_KEY;
+  const publicPem = readFileSync("build/update-signing-public.pem", "utf8");
+  if (publicPem.trim().replace(/\r\n/g, "\n") === placeholder) {
+    if (privatePem) throw new Error("Replace the update-signing-public.pem placeholder before signing");
+    console.log("::warning::Desktop update signing is not configured; skipping detached signatures.");
+    return;
+  }
+  if (!privatePem) throw new Error("Missing APPIMAGE_SIGNING_PRIVATE_KEY");
+  const privateKey = createPrivateKey(privatePem);
+  const publicKey = createPublicKey(publicPem);
   if (publicKey.asymmetricKeyType !== "ed25519" || !createPublicKey(privateKey).equals(publicKey)) {
     throw new Error("Signing secret does not match the embedded Ed25519 publisher key");
   }

@@ -15,7 +15,7 @@ name: "Release"
 # produce a .app, Windows for NSIS), shipping both x86_64 and arm64.
 #
 # macOS builds require Developer ID signing and Apple notarization.
-# Windows NSIS and Linux AppImage require independent publisher signing.
+# Windows Authenticode and detached NSIS/AppImage signing are enforced once configured.
 
 on:
   release:
@@ -126,6 +126,9 @@ jobs:
     needs: resolve
     environment: release
     runs-on: ${{ matrix.os }}
+    outputs:
+      linux_updates_signed: ${{ steps.update_signing.outputs.linux_signed }}
+      win_updates_signed: ${{ steps.update_signing.outputs.win_signed }}
     strategy:
       # Don't let one platform failing throw away the other's artifacts.
       fail-fast: false
@@ -184,7 +187,7 @@ jobs:
             --config.artifactName='${productName}-${version}-'"$SHORT_SHA-linux"'-${arch}.${ext}' \
             --config.extraMetadata.commit="$COMMIT"
 
-      - name: "Build signed Windows NSIS installers"
+      - name: "Build Windows NSIS installers"
         if: matrix.platform == 'win'
         shell: bash
         env:
@@ -195,29 +198,46 @@ jobs:
           COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           set -euo pipefail
-          for name in WIN_CSC_LINK WIN_CSC_KEY_PASSWORD WIN_PUBLISHER_NAME; do
-            [[ -n "${!name}" ]] || { echo "Missing $name" >&2; exit 1; }
-          done
+          signing=()
+          if [[ -z "$WIN_CSC_LINK" && -z "$WIN_CSC_KEY_PASSWORD" && -z "$WIN_PUBLISHER_NAME" ]]; then
+            echo "::warning::Windows Authenticode is not configured; building unsigned Windows installers."
+          else
+            for name in WIN_CSC_LINK WIN_CSC_KEY_PASSWORD WIN_PUBLISHER_NAME; do
+              [[ -n "${!name}" ]] || { echo "Missing $name" >&2; exit 1; }
+            done
+            signing=(--config.forceCodeSigning=true
+              --config.win.signtoolOptions.publisherName="$WIN_PUBLISHER_NAME")
+          fi
           npx --no-install electron-builder --win --publish never \
-            --config.forceCodeSigning=true \
-            --config.win.signtoolOptions.publisherName="$WIN_PUBLISHER_NAME" \
+            "${signing[@]}" \
             --config.artifactName='${productName}-${version}-'"$SHORT_SHA-win"'-${arch}.${ext}' \
             --config.extraMetadata.commit="$COMMIT"
 
       - name: "Verify Windows publisher and NSIS metadata"
         if: matrix.platform == 'win'
+        shell: bash
         env:
           WIN_PUBLISHER_NAME: ${{ secrets.WIN_PUBLISHER_NAME }}
           BUILD_VERSION: ${{ needs.resolve.outputs.version }}
-        run: node scripts/verify-windows-release.cjs
+        run: |
+          if [[ -z "$WIN_PUBLISHER_NAME" ]]; then
+            node scripts/verify-windows-release.cjs --unsigned
+          else
+            node scripts/verify-windows-release.cjs
+          fi
 
       - name: "Sign desktop update versions and digests"
+        id: update_signing
         shell: bash
         env:
           APPIMAGE_SIGNING_PRIVATE_KEY: ${{ secrets.APPIMAGE_SIGNING_PRIVATE_KEY }}
           BUILD_VERSION: ${{ needs.resolve.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
-        run: node scripts/sign-desktop-updates.cjs "$PLATFORM"
+        run: |
+          node scripts/sign-desktop-updates.cjs "$PLATFORM"
+          signed=false
+          if [[ -n "$APPIMAGE_SIGNING_PRIVATE_KEY" ]]; then signed=true; fi
+          echo "${PLATFORM}_signed=$signed" >> "$GITHUB_OUTPUT"
 
       - name: "Upload installers and updater metadata"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -254,6 +274,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           COMMIT: ${{ needs.resolve.outputs.commit }}
+          LINUX_UPDATES_SIGNED: ${{ needs.build.outputs.linux_updates_signed }}
+          WIN_UPDATES_SIGNED: ${{ needs.build.outputs.win_updates_signed }}
         run: |
           set -euo pipefail
           object=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object | [.type, .sha] | @tsv')
@@ -270,17 +292,25 @@ jobs:
              -f installers/installers-linux/latest-linux.yml &&
              -f installers/installers-linux/latest-linux-arm64.yml &&
              ${#assets[@]} -gt 0 ]]
+          [[ "$LINUX_UPDATES_SIGNED" == "$WIN_UPDATES_SIGNED" &&
+             ( "$LINUX_UPDATES_SIGNED" == true || "$LINUX_UPDATES_SIGNED" == false ) ]] ||
+            { echo 'Missing or inconsistent desktop update signing status.' >&2; exit 1; }
           for arch in x86_64 arm64; do
             images=(installers/installers-linux/*-"$arch".AppImage)
-            [[ ${#images[@]} == 1 && -f "${images[0]}" && -f "${images[0]}.sig" ]]
+            [[ ${#images[@]} == 1 && -f "${images[0]}" ]]
+            if [[ "$LINUX_UPDATES_SIGNED" == true ]]; then
+              [[ -f "${images[0]}.sig" ]]
+            fi
           done
           for arch in x64 arm64; do
             installers=(installers/installers-win/*-win-"$arch".exe)
             [[ ${#installers[@]} == 1 && -f "${installers[0]}" ]]
           done
-          for installer in installers/installers-win/*.exe; do
-            [[ -f "$installer.sig" ]]
-          done
+          if [[ "$WIN_UPDATES_SIGNED" == true ]]; then
+            for installer in installers/installers-win/*.exe; do
+              [[ -f "$installer.sig" ]]
+            done
+          fi
           gh release upload --clobber -- "$RELEASE_TAG" "${assets[@]}"
           gh release upload --clobber -- "$RELEASE_TAG" "${metadata[@]}"
 
