@@ -22,12 +22,14 @@ function permissionHandlers(platform, { dialogResponse = 0 } = {}) {
       this.webContents = {
         id: 1,
         mainFrame: { url: "https://chat.example.com/", origin: "https://chat.example.com" },
+        getURL: () => this.webContents.mainFrame.url,
         on() {},
         setWindowOpenHandler() {},
       };
     }
     loadURL() {}
     on() {}
+    isDestroyed() { return false; }
   }
   const exports = {};
   vm.runInNewContext(readFileSync(path.join(__dirname, "../dist/main/windows.js"), "utf8"), {
@@ -92,6 +94,17 @@ test("clipboard read is refused without a trusted Paste signal", async () => {
   assert.equal(await requestClipboardRead(), false);
   assert.deepEqual(prompts, []);
   assert.deepEqual(stored, {});
+});
+
+test("media capture needs a fresh decision and refuses foreign documents", async () => {
+  const { request, prompts } = permissionHandlers("darwin");
+  const requestMedia = (contents, url) =>
+    new Promise((resolve) => request(contents, "media", resolve, { requestingUrl: url }));
+  assert.equal(await requestMedia({ id: 2 }, "https://chat.example.com/"), false);
+  assert.equal(await requestMedia(null, "https://foreign.example/"), false);
+  assert.deepEqual(prompts, []);
+  assert.equal(await requestMedia({ id: 1, getURL: () => "https://chat.example.com/" }, "https://chat.example.com/"), true);
+  assert.equal(prompts.length, 1);
 });
 
 test("clipboard read asks once from a context-menu Paste and remembers the answer", async () => {

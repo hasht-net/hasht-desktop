@@ -260,6 +260,10 @@ function openServerPageWindow(
       void askClipboardRead(entry, contents, details.requestingUrl).then(callback);
       return;
     }
+    if (permission === "media") {
+      void askMediaCapture(entry, contents, details.requestingUrl).then(callback, () => callback(false));
+      return;
+    }
     callback(isPermitted(permission, details.requestingUrl, entry.url));
   });
 
@@ -356,6 +360,25 @@ async function askClipboardRead(
     .finally(() => clipboardPrompts.delete(entry.id));
   clipboardPrompts.set(entry.id, prompt);
   return prompt;
+}
+
+async function askMediaCapture(
+  entry: ServerEntry,
+  contents: Electron.WebContents,
+  requestingUrl: string,
+): Promise<boolean> {
+  if (!isSameOrigin(requestingUrl, entry.url)) return false;
+  const page = serverPages.get(contents.id);
+  if (page?.entry.id !== entry.id) return false;
+  const { response } = await dialog.showMessageBox(page.win, {
+    type: "question",
+    buttons: ["Allow", "Don't Allow"],
+    defaultId: 1,
+    cancelId: 1,
+    message: `Allow ${new URL(entry.url).host} to use your camera or microphone?`,
+  });
+  return response === 0 && !page.win.isDestroyed()
+    && isSameOrigin(contents.getURL(), entry.url);
 }
 
 // Closing hides a server window. App activation must prefer windows still
