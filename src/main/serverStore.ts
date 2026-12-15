@@ -23,6 +23,7 @@ interface StoreShape {
   servers: ServerEntry[];
   activeServerId: string | null;
   windowBounds: Record<string, WindowBounds>;
+  mediaAccess: Record<string, Partial<Record<MediaKind, "granted" | "denied">>>;
   /** Pages ask about Open at Login once per device, not once per server. */
   openAtLoginOffered: boolean;
 }
@@ -32,8 +33,28 @@ interface StoreShape {
 // partition (see windows.ts). This only holds "which servers has the user
 // added" — never credentials; auth stays in the per-server session cookie.
 const store = new Store<StoreShape>({
-  defaults: { servers: [], activeServerId: null, windowBounds: {}, openAtLoginOffered: false },
+  defaults: { servers: [], activeServerId: null, windowBounds: {}, mediaAccess: {}, openAtLoginOffered: false },
 });
+
+export type MediaKind = "audio" | "video";
+
+export function getMediaAccess(url: string, kind: MediaKind): "granted" | "denied" | undefined {
+  return store.get("mediaAccess")[new URL(url).origin]?.[kind];
+}
+
+export function setMediaAccess(url: string, kinds: MediaKind[], decision: "granted" | "denied"): void {
+  const origin = new URL(url).origin;
+  const all = store.get("mediaAccess");
+  const updated = { ...all[origin] };
+  for (const kind of kinds) updated[kind] = decision;
+  store.set("mediaAccess", { ...all, [origin]: updated });
+}
+
+export function clearMediaAccess(url: string): void {
+  const origin = new URL(url).origin;
+  const { [origin]: _removed, ...remaining } = store.get("mediaAccess");
+  store.set("mediaAccess", remaining);
+}
 
 export function threadWindowBoundsId(serverId: string): string {
   return `${serverId}/thread`;
@@ -79,8 +100,13 @@ export function addServer(rawUrl: string, name?: string): ServerEntry {
 }
 
 export function removeServer(id: string): void {
-  const servers = listServers().filter((s) => s.id !== id);
+  const before = listServers();
+  const removed = before.find((s) => s.id === id);
+  const servers = before.filter((s) => s.id !== id);
   store.set("servers", servers);
+  if (removed && !servers.some((s) => new URL(s.url).origin === new URL(removed.url).origin)) {
+    clearMediaAccess(removed.url);
+  }
   if (store.get("activeServerId") === id) {
     store.set("activeServerId", servers[0]?.id ?? null);
   }

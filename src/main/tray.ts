@@ -1,6 +1,6 @@
 import { Tray, Menu, nativeImage, app, NativeImage } from "electron";
 import path from "node:path";
-import { getActiveServer, listServers, ServerEntry } from "./serverStore";
+import { clearMediaAccess, getActiveServer, listServers, ServerEntry } from "./serverStore";
 import { getAllServerWindows, getServerWindow } from "./windows";
 
 interface TrayCallbacks {
@@ -120,6 +120,7 @@ function openAtLoginItems(opts: TrayCallbacks) {
 function rebuildMenu(opts: TrayCallbacks): void {
   if (!tray) return;
   const servers: ServerEntry[] = listServers();
+  const backends = [...new Set(servers.map((s) => new URL(s.url).origin))];
   const menu = Menu.buildFromTemplate([
     // No About dialog reachable from the login screen — this is the only way
     // to check which build is actually running.
@@ -135,6 +136,14 @@ function rebuildMenu(opts: TrayCallbacks): void {
     }),
     { type: "separator" as const },
     { label: "Manage Servers…", click: opts.onAddServer },
+    {
+      label: "Reset Camera & Microphone Access",
+      enabled: backends.length > 0,
+      submenu: backends.map((origin) => ({
+        label: origin,
+        click: () => clearMediaAccess(origin),
+      })),
+    },
     { type: "separator" as const },
     ...openAtLoginItems(opts),
     { label: "Check for Updates…", click: opts.onCheckForUpdates },

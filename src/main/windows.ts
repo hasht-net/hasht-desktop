@@ -10,13 +10,15 @@ import {
 } from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ServerEntry } from "./serverStore";
+import type { MediaKind, ServerEntry } from "./serverStore";
 import {
   getActiveServer,
   getClipboardRead,
+  getMediaAccess,
   getWindowBounds,
   setActiveServer,
   setClipboardRead,
+  setMediaAccess,
   setWindowBounds,
   threadWindowBoundsId,
 } from "./serverStore";
@@ -56,6 +58,7 @@ type WindowRole = "server" | "thread";
 type ServerPage = { entry: ServerEntry; win: BrowserWindow; role: WindowRole; pasteGestureAt: number | null };
 const serverPages = new Map<number, ServerPage>();
 const clipboardPrompts = new Map<string, Promise<boolean>>();
+const mediaPrompts = new Map<string, Promise<boolean>>();
 let clipboardGestureListenerInstalled = false;
 
 const serverWindows = new Map<string, BrowserWindow>();
@@ -261,7 +264,9 @@ function openServerPageWindow(
       return;
     }
     if (permission === "media") {
-      void askMediaCapture(entry, contents, details.requestingUrl).then(callback, () => callback(false));
+      const kinds = "mediaTypes" in details && details.mediaTypes?.length
+        ? details.mediaTypes : ["audio", "video"] as MediaKind[];
+      void askMediaCapture(entry, contents, details.requestingUrl, kinds).then(callback, () => callback(false));
       return;
     }
     callback(isPermitted(permission, details.requestingUrl, entry.url));
@@ -270,9 +275,15 @@ function openServerPageWindow(
   // The request handler only covers prompts; navigator.permissions.query and
   // some getUserMedia/device-enumeration paths go through this synchronous
   // check instead, which also defaults to allow.
-  serverSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
+  serverSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
     permission === "clipboard-read"
       ? getClipboardRead(entry.id) === "granted" && isSameOrigin(requestingOrigin, entry.url)
+      : permission === "media"
+        ? isSameOrigin(requestingOrigin, entry.url)
+          && (details.mediaType === "audio" || details.mediaType === "video"
+            ? getMediaAccess(entry.url, details.mediaType) === "granted"
+            : getMediaAccess(entry.url, "audio") === "granted"
+              && getMediaAccess(entry.url, "video") === "granted")
       : isPermitted(permission, requestingOrigin, entry.url),
   );
 
@@ -366,19 +377,36 @@ async function askMediaCapture(
   entry: ServerEntry,
   contents: Electron.WebContents,
   requestingUrl: string,
+  kinds: MediaKind[],
 ): Promise<boolean> {
   if (!isSameOrigin(requestingUrl, entry.url)) return false;
   const page = serverPages.get(contents.id);
   if (page?.entry.id !== entry.id) return false;
-  const { response } = await dialog.showMessageBox(page.win, {
-    type: "question",
-    buttons: ["Allow", "Don't Allow"],
-    defaultId: 1,
-    cancelId: 1,
-    message: `Allow ${new URL(entry.url).host} to use your camera or microphone?`,
-  });
-  return response === 0 && !page.win.isDestroyed()
-    && isSameOrigin(contents.getURL(), entry.url);
+  const origin = new URL(entry.url).origin;
+  const pending = kinds.filter((kind) => !getMediaAccess(origin, kind));
+  if (kinds.some((kind) => getMediaAccess(origin, kind) === "denied")) return false;
+  if (!pending.length) return true;
+  const key = `${origin}:${pending.slice().sort().join(",")}`;
+  let prompt = mediaPrompts.get(key);
+  if (!prompt) {
+    const device = pending.length === 2 ? "camera and microphone"
+      : pending[0] === "video" ? "camera" : "microphone";
+    prompt = dialog.showMessageBox(page.win, {
+      type: "question",
+      buttons: ["Allow", "Don't Allow"],
+      defaultId: 1,
+      cancelId: 1,
+      message: `Allow ${new URL(entry.url).host} to use your ${device}?`,
+      detail: "This choice is remembered for this backend. Reset it from the Hasht tray menu.",
+    }).then(({ response }) => {
+      setMediaAccess(origin, pending, response === 0 ? "granted" : "denied");
+      return response === 0;
+    }).finally(() => mediaPrompts.delete(key));
+    mediaPrompts.set(key, prompt);
+  }
+  const allowed = await prompt;
+  return allowed && !page.win.isDestroyed() && isSameOrigin(contents.getURL(), entry.url)
+    && kinds.every((kind) => getMediaAccess(origin, kind) === "granted");
 }
 
 // Closing hides a server window. App activation must prefer windows still

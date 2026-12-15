@@ -12,6 +12,7 @@ function permissionHandlers(platform, { dialogResponse = 0 } = {}) {
   let now = 100_000;
   const prompts = [];
   const stored = {};
+  const media = {};
   const serverSession = {
     setPermissionRequestHandler(handler) { request = handler; },
     setPermissionCheckHandler(handler) { check = handler; },
@@ -44,6 +45,12 @@ function permissionHandlers(platform, { dialogResponse = 0 } = {}) {
         getWindowBounds() {}, setActiveServer() {}, setWindowBounds() {},
         getClipboardRead: (id) => stored[id],
         setClipboardRead: (id, value) => { stored[id] = value; },
+        getMediaAccess: (url, kind) => media[new URL(url).origin]?.[kind],
+        setMediaAccess: (url, kinds, value) => {
+          const origin = new URL(url).origin;
+          media[origin] ??= {};
+          kinds.forEach((kind) => { media[origin][kind] = value; });
+        },
       };
       if (name === "./tray") return { clearUnread() {} };
       if (name === "./screenShare") return { enableScreenShare() {} };
@@ -59,7 +66,7 @@ function permissionHandlers(platform, { dialogResponse = 0 } = {}) {
   };
   const requestClipboardRead = (contents = window.webContents, url = "https://chat.example.com/") =>
     new Promise((resolve) => request(contents, "clipboard-read", resolve, { requestingUrl: url }));
-  return { request, check, pasteGesture, advance: (ms) => { now += ms; }, requestClipboardRead, prompts, stored };
+  return { request, check, pasteGesture, advance: (ms) => { now += ms; }, requestClipboardRead, prompts, stored, media };
 }
 
 for (const platform of ["darwin", "win32"]) {
@@ -79,9 +86,10 @@ for (const platform of ["darwin", "win32"]) {
       request(null, "fullscreen", (value) => { granted = value; }, { requestingUrl: url });
       assert.equal(granted, expected);
     }
-    for (const permission of ["media", "notifications", "display-capture", "clipboard-sanitized-write"]) {
+    for (const permission of ["notifications", "display-capture", "clipboard-sanitized-write"]) {
       assert.equal(check(null, permission, "https://chat.example.com"), true);
     }
+    assert.equal(check(null, "media", "https://chat.example.com", { mediaType: "audio" }), false);
     for (const permission of ["automatic-fullscreen", "geolocation", "clipboard-read", "unknown"]) {
       assert.equal(check(null, permission, "https://chat.example.com"), false);
     }
@@ -96,14 +104,32 @@ test("clipboard read is refused without a trusted Paste signal", async () => {
   assert.deepEqual(stored, {});
 });
 
-test("media capture needs a fresh decision and refuses foreign documents", async () => {
-  const { request, prompts } = permissionHandlers("darwin");
-  const requestMedia = (contents, url) =>
-    new Promise((resolve) => request(contents, "media", resolve, { requestingUrl: url }));
+test("media capture remembers mic and camera decisions by backend origin", async () => {
+  const { request, check, prompts, media } = permissionHandlers("darwin");
+  const requestMedia = (contents, url, mediaTypes = ["audio"]) =>
+    new Promise((resolve) => request(contents, "media", resolve, { requestingUrl: url, mediaTypes }));
   assert.equal(await requestMedia({ id: 2 }, "https://chat.example.com/"), false);
   assert.equal(await requestMedia(null, "https://foreign.example/"), false);
   assert.deepEqual(prompts, []);
   assert.equal(await requestMedia({ id: 1, getURL: () => "https://chat.example.com/" }, "https://chat.example.com/"), true);
+  assert.equal(prompts[0], "Allow chat.example.com to use your microphone?");
+  assert.equal(check(null, "media", "https://chat.example.com", { mediaType: "audio" }), true);
+  assert.equal(check(null, "media", "https://chat.example.com", { mediaType: "video" }), false);
+  assert.equal(await requestMedia({ id: 1, getURL: () => "https://chat.example.com/" }, "https://chat.example.com/again"), true);
+  assert.equal(prompts.length, 1);
+  assert.equal(await requestMedia({ id: 1, getURL: () => "https://chat.example.com/" }, "https://chat.example.com/", ["audio", "video"]), true);
+  assert.equal(prompts[1], "Allow chat.example.com to use your camera?");
+  assert.deepEqual(media["https://chat.example.com"], { audio: "granted", video: "granted" });
+  assert.equal(check(null, "media", "https://other.example.com", { mediaType: "audio" }), false);
+});
+
+test("a denied media request is remembered without prompting again", async () => {
+  const { request, prompts } = permissionHandlers("win32", { dialogResponse: 1 });
+  const contents = { id: 1, getURL: () => "https://chat.example.com/" };
+  const ask = () => new Promise((resolve) =>
+    request(contents, "media", resolve, { requestingUrl: "https://chat.example.com/", mediaTypes: ["audio"] }));
+  assert.equal(await ask(), false);
+  assert.equal(await ask(), false);
   assert.equal(prompts.length, 1);
 });
 
