@@ -184,13 +184,6 @@ jobs:
             --config.artifactName='${productName}-${version}-'"$SHORT_SHA-linux"'-${arch}.${ext}' \
             --config.extraMetadata.commit="$COMMIT"
 
-      - name: "Sign AppImage updater artifacts"
-        if: matrix.platform == 'linux'
-        env:
-          APPIMAGE_SIGNING_PRIVATE_KEY: ${{ secrets.APPIMAGE_SIGNING_PRIVATE_KEY }}
-          BUILD_VERSION: ${{ needs.resolve.outputs.version }}
-        run: node scripts/sign-appimage-updates.cjs
-
       - name: "Build signed Windows NSIS installers"
         if: matrix.platform == 'win'
         shell: bash
@@ -218,6 +211,14 @@ jobs:
           BUILD_VERSION: ${{ needs.resolve.outputs.version }}
         run: node scripts/verify-windows-release.cjs
 
+      - name: "Sign desktop update versions and digests"
+        shell: bash
+        env:
+          APPIMAGE_SIGNING_PRIVATE_KEY: ${{ secrets.APPIMAGE_SIGNING_PRIVATE_KEY }}
+          BUILD_VERSION: ${{ needs.resolve.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: node scripts/sign-desktop-updates.cjs "$PLATFORM"
+
       - name: "Upload installers and updater metadata"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -225,6 +226,7 @@ jobs:
           overwrite: true
           path: |
             release/*.exe
+            release/*.exe.sig
             release/*.AppImage
             release/*.AppImage.sig
             release/*.deb
@@ -271,6 +273,13 @@ jobs:
           for arch in x86_64 arm64; do
             images=(installers/installers-linux/*-"$arch".AppImage)
             [[ ${#images[@]} == 1 && -f "${images[0]}" && -f "${images[0]}.sig" ]]
+          done
+          for arch in x64 arm64; do
+            installers=(installers/installers-win/*-win-"$arch".exe)
+            [[ ${#installers[@]} == 1 && -f "${installers[0]}" ]]
+          done
+          for installer in installers/installers-win/*.exe; do
+            [[ -f "$installer.sig" ]]
           done
           gh release upload --clobber -- "$RELEASE_TAG" "${assets[@]}"
           gh release upload --clobber -- "$RELEASE_TAG" "${metadata[@]}"

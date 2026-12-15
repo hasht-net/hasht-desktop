@@ -51,8 +51,8 @@ function load({
         set(key, value) { data = { ...data, [key]: value }; }
       } };
       if (name === 'electron-updater') return { autoUpdater: updater };
+      if (name === './updatePublisher') return { loadUpdatePublisher: () => trustedPublisher ? {} : null };
       if (name === './appImageUpdater') return {
-        loadAppImagePublisher: () => trustedPublisher ? {} : null,
         VerifiedAppImageUpdater: class { constructor() { return updater; } },
       };
       if (name === './windowsUpdater') return {
@@ -277,6 +277,19 @@ test('AppImage download rejected by publisher verification restores the offer', 
   const app = load({ platform: 'linux', appImage: true });
   app.init();
   app.updater.downloadUpdate = async () => { throw new Error('AppImage publisher mismatch'); };
+  app.updater.emit('update-available', { version: '0.1.16' });
+  app.queueUpdate();
+  assert.equal(app.state(), 'downloading');
+  await settle();
+  assert.equal(app.state(), 'available');
+  app.installUpdate();
+  assert.deepEqual(app.calls, []);
+});
+
+test('Windows download rejected as a rollback restores the offer and cannot install', async () => {
+  const app = load({ platform: 'win32' });
+  app.init();
+  app.updater.downloadUpdate = async () => { throw new Error('Signed update version is not newer'); };
   app.updater.emit('update-available', { version: '0.1.16' });
   app.queueUpdate();
   assert.equal(app.state(), 'downloading');

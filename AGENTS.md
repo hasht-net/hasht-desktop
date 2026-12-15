@@ -40,8 +40,9 @@ release.
   only, and a new server is added only once sign-in succeeds.
 - `src/main/updater.ts` — `electron-updater` wiring against the GitHub
   releases feed configured in `electron-builder.yml`'s `publish:` block.
-  Windows NSIS validates the locally configured Authenticode publisher;
-  Linux AppImage authenticates update digests with an embedded Ed25519 key.
+  Windows NSIS validates the locally configured Authenticode publisher.
+  NSIS and AppImage use an embedded Ed25519 key to authenticate the update
+  digest and require a signed version strictly newer than the installed build.
   Checks at launch and at most daily after; automatic downloads wait until the user
   is away (idle, plugged in, no audio). Explicit window-bar downloads start immediately. The page's window bar shows the
   state via `getUpdateState` / `queueUpdate` / `installUpdate`.
@@ -90,7 +91,7 @@ release.
 ## Releases
 
 The release workflow requires macOS Developer ID signing and notarization
-(`docs/macos-signing.md`), Windows Authenticode publisher signing, and AppImage
-publisher signatures (`docs/desktop-update-signing.md`). Deep links and
+(`docs/macos-signing.md`), Windows Authenticode publisher signing, and detached
+NSIS and AppImage update signatures (`docs/desktop-update-signing.md`). Deep links and
 `electron-updater` are implemented in `src/main/nativeAuth.ts` and
 `src/main/updater.ts`.
