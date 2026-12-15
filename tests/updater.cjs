@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
@@ -13,7 +14,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 function load({
   platform = 'darwin', mas = false, packaged = true, version = '0.1.15-beta.4', response = 0, appImage = false,
-  idle = 'idle', online = true, battery = false, audible = false, saved, trustedPublisher = true,
+  idle = 'idle', online = true, battery = false, audible = false, saved, trustedPublisher = true, windowsPublisher = true,
 } = {}) {
   const calls = [];
   const timers = [];
@@ -34,12 +35,13 @@ function load({
   const exported = {};
   vm.runInNewContext(code, {
     exports: exported,
-    process: { platform, mas, env: appImage ? { APPIMAGE: '/app/Hasht.AppImage' } : {} },
+    process: { platform, mas, resourcesPath: 'resources', env: appImage ? { APPIMAGE: '/app/Hasht.AppImage' } : {} },
     console: { error() {} },
     Date: { now: () => env.now },
     Math,
     setTimeout: (fn, ms) => timers.push({ fn, ms }),
     require(name) {
+      if (name === 'node:path') return path;
       if (name === 'electron') return {
         app: { isPackaged: packaged, getVersion: () => version },
         dialog: { showMessageBox: async options => { calls.push(options.message); return { response }; } },
@@ -57,6 +59,12 @@ function load({
       };
       if (name === './windowsUpdater') return {
         VerifiedNsisUpdater: class { constructor() { return updater; } },
+      };
+      if (name === './windowsUpdateSigning') return {
+        readWindowsPublishers(config) {
+          if (config !== path.join('resources', 'app-update.yml') || !windowsPublisher) throw Error('No Windows publisher');
+          return ['CN=Hasht LLC'];
+        },
       };
       if (name === './windows') return {
         setQuitting: value => calls.push(`quitting:${value}`),
@@ -284,6 +292,21 @@ test('AppImage download rejected by publisher verification restores the offer', 
   assert.equal(app.state(), 'available');
   app.installUpdate();
   assert.deepEqual(app.calls, []);
+});
+
+test('Windows with a detached-signature key but no Authenticode publisher does not offer updates', async () => {
+  const app = load({ platform: 'win32', trustedPublisher: true, windowsPublisher: false });
+  app.init();
+  assert.equal(app.prereleaseUpdates(), null);
+  assert.deepEqual(app.timers, []);
+  await app.checkForUpdatesFromMenu();
+  app.updater.emit('update-available', { version: '0.1.16' });
+  app.queueUpdate();
+  app.installUpdate();
+  assert.equal(app.state(), 'none');
+  assert.deepEqual(app.calls, [
+    'This Windows build cannot verify publisher signatures. Download an up-to-date installer from Hasht.',
+  ]);
 });
 
 test('Windows download rejected as a rollback restores the offer and cannot install', async () => {

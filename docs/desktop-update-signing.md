@@ -1,8 +1,9 @@
 # Windows and Linux desktop update signing
 
-The Release workflow verifies Windows Authenticode and signs NSIS and AppImage updates
-before uploading anything to the public GitHub release. Configure these signing
-secrets in the protected `release` environment, not as repository-wide secrets.
+The Release workflow can publish without Windows Authenticode or detached
+NSIS/AppImage signatures until each signing setup is configured. Incomplete
+configuration fails the release. Configure these signing secrets in the protected
+`release` environment, not as repository-wide secrets. macOS signing is unchanged.
 Keep environment approval and tag protection configured as described in
 [macOS signing](macos-signing.md).
 
@@ -17,8 +18,10 @@ Keep environment approval and tag protection configured as described in
 
 Use a signing certificate trusted by supported Windows systems. If your
 certificate policy does not allow an exportable PFX, configure a supported
-SignTool signing backend before releasing; do not publish unsigned installers.
-The build requires signing, checks the publisher in each packaged
+SignTool signing backend before configuring Authenticode.
+If all three secrets are unset, the workflow warns and publishes unsigned
+installers. With all three configured, the build requires signing, checks the
+publisher in each packaged
 `resources/app-update.yml`, and checks every NSIS installer with Authenticode.
 Installed apps use the locally packaged publisher name, not a publisher supplied
 by the feed. Renew under the same subject for seamless updates.
@@ -38,8 +41,10 @@ openssl pkey -in desktop-update-private.pem -pubout -out desktop-update-public.p
   AppImage. If it is already configured, keep using that key. Never commit the
   private key.
 - Replace `build/update-signing-public.pem` with `desktop-update-public.pem` in a
-  reviewed commit before cutting a release tag. The checked-in placeholder
-  disables NSIS and AppImage auto-updates and prevents release signing.
+  reviewed commit before cutting a release tag. With the checked-in placeholder
+  and no private key, the workflow warns and publishes without detached signatures.
+  The placeholder disables NSIS and AppImage auto-updates; those builds must be
+  updated manually. NSIS auto-updates also require an Authenticode publisher.
 
 The signing step checks the keypair, metadata, and SHA-512 on disk and writes
 one `.sig` next to every updater installer (`.exe.sig` or `.AppImage.sig`).

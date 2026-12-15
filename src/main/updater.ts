@@ -1,9 +1,11 @@
+import { join } from "node:path";
 import { app, dialog, net, powerMonitor } from "electron";
 import Store from "electron-store";
 import { autoUpdater as defaultUpdater, type AppUpdater } from "electron-updater";
 import { VerifiedAppImageUpdater } from "./appImageUpdater";
 import { loadUpdatePublisher } from "./updatePublisher";
 import { getAllServerPageWindows, getAllServerWindows, setQuitting } from "./windows";
+import { readWindowsPublishers } from "./windowsUpdateSigning";
 import { VerifiedNsisUpdater } from "./windowsUpdater";
 
 export type UpdateState = "none" | "available" | "queued" | "downloading" | "ready";
@@ -308,7 +310,17 @@ function isUpdatable(): boolean {
   // match. Those users update through their distro instead.
   if (process.platform === "linux" && !process.env.APPIMAGE) return false;
   if (process.platform === "linux" || process.platform === "win32") {
-    if (updatePublisher === undefined) updatePublisher = loadUpdatePublisher();
+    if (updatePublisher === undefined) {
+      updatePublisher = loadUpdatePublisher();
+      if (updatePublisher && process.platform === "win32") {
+        try {
+          readWindowsPublishers(join(process.resourcesPath, "app-update.yml"));
+        } catch {
+          console.error("[updater] Updates disabled: no trusted Windows publisher");
+          updatePublisher = null;
+        }
+      }
+    }
     return updatePublisher !== null;
   }
 

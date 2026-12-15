@@ -1,17 +1,111 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } = require("node:fs");
+const { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { verifyMacUpdate } = require("../scripts/verify-macos-update.cjs");
+const yaml = require(require.resolve("js-yaml", { paths: [require.resolve("electron-updater")] }));
+const release = yaml.load(readFileSync(path.join(__dirname, "../.github/workflows/release.yaml"), "utf8"));
 
 function workspace(t) {
   const cwd = mkdtempSync(path.join(os.tmpdir(), "hasht-release-test-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   return cwd;
 }
+
+test("Windows build accepts no Authenticode configuration or a complete one", (t) => {
+  const cwd = workspace(t);
+  writeFileSync(path.join(cwd, "npx"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  const { run } = release.jobs.build.steps.find(({ name }) => name === "Build Windows NSIS installers");
+  const build = (link, password, publisher) => spawnSync("bash", ["-e", "-o", "pipefail", "-c", run], {
+    cwd, encoding: "utf8", env: {
+      ...process.env, PATH: `${cwd}:${process.env.PATH}`, SHORT_SHA: "123abcd", COMMIT: "fixture",
+      WIN_CSC_LINK: link, WIN_CSC_KEY_PASSWORD: password, WIN_PUBLISHER_NAME: publisher,
+    },
+  });
+  const unsigned = build("", "", "");
+  assert.equal(unsigned.status, 0, unsigned.stderr);
+  assert.match(unsigned.stdout, /::warning::.*unsigned Windows installers/);
+  assert.doesNotMatch(unsigned.stdout, /forceCodeSigning|publisherName/);
+  for (const values of [["link", "", "CN=Hasht"], ["", "password", "CN=Hasht"], ["link", "password", ""]]) {
+    const partial = build(...values);
+    assert.equal(partial.status, 1);
+    assert.match(partial.stderr, /Missing WIN_/);
+    assert.equal(partial.stdout, "");
+  }
+  const signed = build("link", "password", "CN=Hasht LLC");
+  assert.equal(signed.status, 0, signed.stderr);
+  assert.ok(signed.stdout.split("\n").includes("--config.forceCodeSigning=true"));
+  assert.ok(signed.stdout.split("\n").includes("--config.win.signtoolOptions.publisherName=CN=Hasht LLC"));
+});
+
+test("unsigned Windows release still checks NSIS version and architecture metadata", (t) => {
+  const cwd = workspace(t);
+  const dir = path.join(cwd, "release");
+  mkdirSync(dir);
+  const version = "1.2.3-beta.1";
+  const files = ["x64", "arm64"].map((arch) => {
+    const url = `Hasht-${version}-123abcd-win-${arch}.exe`;
+    writeFileSync(path.join(dir, url), "fixture");
+    return { url };
+  });
+  const manifest = path.join(dir, "latest.yml");
+  const verify = (publisher, ...args) => spawnSync(process.execPath, [
+    path.join(__dirname, "../scripts/verify-windows-release.cjs"), ...args,
+  ], { cwd, encoding: "utf8", env: { ...process.env, BUILD_VERSION: version, WIN_PUBLISHER_NAME: publisher } });
+  writeFileSync(manifest, JSON.stringify({ version, files }));
+  const unsigned = verify("", "--unsigned");
+  assert.equal(unsigned.status, 0, unsigned.stderr);
+  assert.match(verify("CN=Hasht", "--unsigned").stderr, /Cannot skip Authenticode/);
+  assert.match(verify("").stderr, /Missing WIN_PUBLISHER_NAME/);
+  writeFileSync(manifest, JSON.stringify({ version, files: files.slice(0, 1) }));
+  assert.match(verify("", "--unsigned").stderr, /Expected one NSIS arm64 installer/);
+});
+
+test("release uploads beta installers before manifests with or without configured signatures", (t) => {
+  const cwd = workspace(t);
+  writeFileSync(path.join(cwd, "gh"), `#!/bin/sh
+if [ "$1" = api ]; then printf 'commit\\tfixture\\n'; else printf '%s\\n' "$*"; fi
+`, { mode: 0o755 });
+  const { run } = release.jobs.publish.steps.find(({ name }) => name === "Attach installers before updater metadata");
+  const fixtures = {
+    mac: ["Hasht-x64.zip", "latest-mac.yml"],
+    win: ["Hasht-win-x64.exe", "Hasht-win-arm64.exe", "latest.yml"],
+    linux: ["Hasht-linux-x86_64.AppImage", "Hasht-linux-arm64.AppImage", "latest-linux.yml", "latest-linux-arm64.yml"],
+  };
+  const signatures = [];
+  for (const [platform, files] of Object.entries(fixtures)) {
+    const dir = path.join(cwd, "installers", `installers-${platform}`);
+    mkdirSync(dir, { recursive: true });
+    for (const file of files) {
+      writeFileSync(path.join(dir, file), "fixture");
+      if (/\.(exe|AppImage)$/.test(file)) signatures.push(path.join(dir, file + ".sig"));
+    }
+  }
+  const publish = (linux, win) => spawnSync("bash", ["-c", run], {
+    cwd, encoding: "utf8", env: {
+      ...process.env, PATH: `${cwd}:${process.env.PATH}`, GH_REPO: "fixture", RELEASE_TAG: "v1.2.3-beta.1",
+      COMMIT: "fixture", LINUX_UPDATES_SIGNED: linux, WIN_UPDATES_SIGNED: win,
+    },
+  });
+  const unsigned = publish("false", "false");
+  assert.equal(unsigned.status, 0, unsigned.stderr);
+  const [installers, metadata] = unsigned.stdout.trim().split("\n");
+  assert.match(installers, /^release upload --clobber -- v1\.2\.3-beta\.1 /);
+  for (const file of Object.values(fixtures).flat()) assert.ok((file.endsWith(".yml") ? metadata : installers).includes(file));
+  assert.equal(publish("", "").status, 1);
+  assert.equal(publish("true", "false").status, 1);
+  assert.equal(publish("true", "true").status, 1);
+  for (const file of signatures) writeFileSync(file, "fixture");
+  const signed = publish("true", "true");
+  assert.equal(signed.status, 0, signed.stderr);
+  assert.match(signed.stdout.split("\n")[0], /\.exe\.sig/);
+  assert.match(signed.stdout.split("\n")[0], /\.AppImage\.sig/);
+  rmSync(signatures[0]);
+  assert.equal(publish("true", "true").status, 1);
+});
 
 test("TestFlight app permission check rejects unreadable files and inaccessible directories", (t) => {
   const cwd = workspace(t);
