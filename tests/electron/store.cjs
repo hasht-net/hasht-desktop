@@ -1,13 +1,27 @@
-// Run after npm run build: npx electron tests/electron/store.cjs
+// Run after npm run build: node tests/electron/store.cjs
 // Exercise real ESM dependencies and legacy persisted data in Electron's main
 // process; the unit tests stub these dependencies and cannot catch load errors.
-const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hasht-store-smoke-'));
+if (!process.versions.electron) {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hasht-store-smoke-'));
+  try {
+    const result = spawnSync(require('electron'), [__filename, userData], { stdio: 'inherit' });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally {
+    // Chromium can still write profile files during Electron's shutdown.
+    fs.rmSync(userData, { recursive: true, force: true, maxRetries: 5 });
+  }
+  return;
+}
+
+const { app, BrowserWindow } = require('electron');
+const userData = process.argv[2];
 app.setPath('userData', userData);
 const legacy = {
   servers: [{ id: 'existing', url: 'https://example.com/', name: 'Existing', clipboardRead: 'denied' }],
@@ -46,11 +60,9 @@ app.whenReady().then(async () => {
   console.log(`Electron ${process.versions.electron}: legacy store, persistence, updater imports and sandboxed preload passed`);
 }).then(() => {
   clearTimeout(timeout);
-  fs.rmSync(userData, { recursive: true, force: true });
   app.exit(0);
 }).catch(error => {
   clearTimeout(timeout);
   console.error(error);
-  fs.rmSync(userData, { recursive: true, force: true });
   app.exit(1);
 });
