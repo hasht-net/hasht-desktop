@@ -32,5 +32,7 @@ jobs:
           prefix: v
 
       - name: "Echo Draft URL"
+        env:
+          DRAFT_URL: ${{ steps.draft.outputs.url }}
         run: |
-          echo "url: ${{ steps.draft.outputs.url }}"
+          printf 'url: %s\n' "$DRAFT_URL"

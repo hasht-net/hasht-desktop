@@ -53,7 +53,7 @@ mac:
     # Required for passkeys signed in on a phone (caBLE talks over BLE).
     NSBluetoothAlwaysUsageDescription: Hasht uses Bluetooth to sign in with a passkey on a nearby device.
   # CI signs with Developer ID and notarizes through the Apple team API key.
-  # prepare-macos-signing.py provides the APPLE_API_* environment variables.
+  # build-signed-macos.sh provides the APPLE_API_* environment variables.
 
 dmg:
   icon: build/icon.icns
@@ -101,10 +101,6 @@ publish:
   provider: github
   owner: Hasht-net
   repo: hasht-desktop
-  # Load-bearing. The publisher defaults to "draft", and on finding an
-  # already-published release it logs a warning and uploads NOTHING — the
-  # build still exits 0, so the release just ends up empty. Our workflow runs
-  # on `release: published`, so the release is always already published.
   releaseType: release
   # Baked into app-update.yml for electron-updater. The public GitHub feed
   # supplies signed macOS ZIP updates and Windows/Linux update artifacts.

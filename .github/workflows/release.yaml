@@ -1,15 +1,15 @@
 name: "Release"
 
 # Builds installers for macOS, Windows and Linux (deb/rpm/AppImage/tar.gz),
-# attaches them to the GitHub Release that triggered the run, and pushes an
-# updated PKGBUILD to the AUR.
+# attaches them to the GitHub Release that triggered the run, and prepares an
+# updated PKGBUILD for the AUR.
 #
-# Trigger: publishing a release tagged `vX.Y.Z`.
+# Trigger: publishing a release tagged `vX.Y.Z` or a prerelease tag.
 #
 # Versioning: the tag is the source of truth — `package.json`'s version is
 # overwritten with it at build time, so the installer version can never drift
-# from the release it ships in. The short commit SHA goes into every artifact
-# filename and the app's metadata for traceability.
+# from the release it ships in. The commit SHA goes into the app's metadata
+# and the Windows/Linux filenames for traceability.
 #
 # Each OS builds on its own native runner (electron-builder needs macOS to
 # produce a .app, Windows for NSIS), shipping both x86_64 and arm64.
@@ -20,7 +20,7 @@ name: "Release"
 on:
   release:
     types: [published]
-  # Dry run: builds both platforms and leaves the installers as run artifacts
+  # Dry run: builds all platforms and leaves the installers as run artifacts
   # without touching any release.
   workflow_dispatch:
 
@@ -31,11 +31,94 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.meta.outputs.commit }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve version and commit
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          EVENT_COMMIT: ${{ github.sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            commit=$(bash scripts/resolve-release-tag.sh "$RELEASE_TAG" "$EVENT_COMMIT")
+            version="${RELEASE_TAG#v}"
+          else
+            commit=$(git rev-parse HEAD)
+            version=$(node -p "require('./package.json').version")
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$(git rev-parse --short=7 "$commit")" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build-mac:
+    name: "Build (macos-26)"
+    needs: resolve
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      BUILD_VERSION: ${{ needs.resolve.outputs.version }}
+      COMMIT: ${{ needs.resolve.outputs.commit }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      - name: Stamp version and compile
+        run: |
+          npm pkg set version="$BUILD_VERSION"
+          npm run build
+      - name: Build signed macOS installers
+        env:
+          CSC_LINK: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_PASSWORD }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+        run: |
+          bash workflow/scripts/build-signed-macos.sh \
+            --config.extraMetadata.commit="$COMMIT"
+      - name: Verify macOS installers and updater metadata
+        run: bash workflow/scripts/verify-macos-release.sh
+      - name: Upload verified macOS artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installers-mac
+          overwrite: true
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.blockmap
+            release/latest-mac.yml
+          if-no-files-found: error
+
   build:
     name: "Build (${{ matrix.os }})"
+    needs: resolve
     runs-on: ${{ matrix.os }}
     strategy:
       # Don't let one platform failing throw away the other's artifacts.
@@ -45,8 +128,6 @@ jobs:
           # One runner per platform, each producing both architectures — the
           # arch lists in electron-builder.yml drive that, and they take
           # precedence over any --x64/--arm64 CLI flag.
-          - os: macos-26
-            platform: mac
           - os: windows-latest
             platform: win
           # x86_64 deliberately, even though this builds the arm64 packages
@@ -58,33 +139,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
-          cache: npm
-
-      - name: "Resolve version and commit"
-        id: meta
-        shell: bash
-        run: |
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
-          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
-
-          if [ "${{ github.event_name }}" = "release" ]; then
-            TAG="${{ github.event.release.tag_name }}"
-            # electron-builder's GitHub publisher looks for a release tagged
-            # v${version}, so the tag has to carry the leading v or the upload
-            # lands on a release that doesn't exist.
-            case "$TAG" in
-              v[0-9]*) ;;
-              *) echo "::error::Release tag '$TAG' must look like vX.Y.Z"; exit 1 ;;
-            esac
-            echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-          else
-            # Dry run: keep package.json's version, just mark it a build.
-            echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-          fi
+          package-manager-cache: false
 
       # fpm shells out to rpmbuild, which isn't on GitHub's Ubuntu image.
       - name: "Install rpm tooling"
@@ -95,97 +157,85 @@ jobs:
 
       - name: "Stamp version"
         shell: bash
-        run: npm pkg set version="${{ steps.meta.outputs.version }}"
+        env:
+          BUILD_VERSION: ${{ needs.resolve.outputs.version }}
+        run: npm pkg set version="$BUILD_VERSION"
 
       # electron-builder packages dist/, it does not produce it — and dist/ is
       # gitignored, so without this the asar has no entry point.
       - name: "Compile"
         run: npm run build
 
-      - name: "Prepare macOS signing and notarization"
-        if: matrix.platform == 'mac'
-        env:
-          CSC_LINK: ${{ secrets.MAC_DEVELOPER_ID_P12 }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_DEVELOPER_ID_PASSWORD }}
-          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
-          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
-        run: python3 scripts/prepare-macos-signing.py
-
       - name: "Build ${{ matrix.platform }}"
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
-          # The publisher otherwise refuses to attach to a release published
-          # more than 2 hours ago, which silently breaks re-runs and any run
-          # that sat in a queue.
-          EP_GH_IGNORE_TIME: true
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+          PLATFORM: ${{ matrix.platform }}
+          SHORT_SHA: ${{ needs.resolve.outputs.short_sha }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
-            PUBLISH=always
-          else
-            PUBLISH=never
-          fi
-          SIGNING_OPTIONS=()
-          if [ "${{ matrix.platform }}" = mac ]; then
-            unset CSC_INSTALLER_LINK CSC_INSTALLER_KEY_PASSWORD
-            APPLE_VERSION=$(node -p "require('./package.json').version.split('-')[0]")
-            SIGNING_OPTIONS+=(--config.forceCodeSigning=true --config.mac.notarize=true
-              --config.mac.bundleShortVersion="$APPLE_VERSION"
-              --config.buildVersion="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT")
-          else
-            export CSC_IDENTITY_AUTO_DISCOVERY=false
-          fi
-          # matrix.platform rather than electron-builder's ${os} macro: this is
-          # already exactly mac/win/linux, and it can't silently pass through
-          # unexpanded the way an unsupported macro would.
-          npx electron-builder --${{ matrix.platform }} \
-            --publish "$PUBLISH" "${SIGNING_OPTIONS[@]}" \
-            --config.artifactName='${productName}-${version}-'"$SHORT_SHA-${{ matrix.platform }}"'-${arch}.${ext}' \
-            --config.extraMetadata.commit="${{ github.sha }}"
+          npx --no-install electron-builder "--$PLATFORM" --publish never \
+            --config.artifactName='${productName}-${version}-'"$SHORT_SHA-$PLATFORM"'-${arch}.${ext}' \
+            --config.extraMetadata.commit="$COMMIT"
 
-      - name: "Verify signed macOS apps"
-        if: matrix.platform == 'mac'
-        run: |
-          for app in release/mac*/Hasht.app; do
-            short=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
-            build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")
-            [[ "$short" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid Apple marketing version'; exit 1; }
-            [[ "$build" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo 'Invalid Apple build version'; exit 1; }
-            codesign --verify --deep --strict --verbose=2 "$app"
-            xcrun stapler validate "$app"
-            spctl --assess --type execute --verbose=2 "$app"
-          done
-
-      - name: "Remove notarization API key"
-        if: always() && env.NOTARY_KEY_DIR != ''
-        shell: bash
-        run: rm -rf "$NOTARY_KEY_DIR"
-
-      - name: "Upload installers (dry run only)"
-        if: github.event_name == 'workflow_dispatch'
+      - name: "Upload installers and updater metadata"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: "installers-${{ matrix.os }}-${{ steps.meta.outputs.short_sha }}"
-          # The build output also contains unpacked app directories and
-          # blockmaps; only ship the things a user would actually download.
+          name: installers-${{ matrix.platform }}
+          overwrite: true
           path: |
-            release/*.dmg
-            release/*.zip
             release/*.exe
             release/*.AppImage
             release/*.deb
             release/*.rpm
             release/*.tar.gz
+            release/*.blockmap
+            release/latest*.yml
           if-no-files-found: error
+
+  publish:
+    needs: [resolve, build, build-mac]
+    if: github.event_name == 'release'
+    environment: release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: installers-*
+          path: installers
+      - name: Attach installers before updater metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+          object=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object | [.type, .sha] | @tsv')
+          read -r type sha <<< "$object"
+          while [[ "$type" == tag ]]; do
+            object=$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object | [.type, .sha] | @tsv')
+            read -r type sha <<< "$object"
+          done
+          [[ "$type" == commit && "$sha" == "$COMMIT" ]] || { echo 'Release tag changed after validation.' >&2; exit 1; }
+          mapfile -d '' -t assets < <(find installers -type f ! -name '*.yml' -print0)
+          mapfile -d '' -t metadata < <(find installers -type f -name 'latest*.yml' -print0)
+          [[ -f installers/installers-mac/latest-mac.yml &&
+             -f installers/installers-win/latest.yml &&
+             -f installers/installers-linux/latest-linux.yml &&
+             -f installers/installers-linux/latest-linux-arm64.yml &&
+             ${#assets[@]} -gt 0 ]]
+          gh release upload --clobber -- "$RELEASE_TAG" "${assets[@]}"
+          gh release upload --clobber -- "$RELEASE_TAG" "${metadata[@]}"
 
   aur:
     # AUR is a git repo holding a PKGBUILD that users' helpers build locally.
     # This renders it against the tarballs the build jobs just published;
     # pushing it is currently disabled below until AUR publishing is set up.
     name: "Publish AUR package"
-    needs: build
+    needs: [resolve, publish]
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     container: archlinux:base-devel
@@ -212,21 +262,24 @@ jobs:
           fi
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+        with:
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
 
       - name: "Render PKGBUILD"
         if: steps.guard.outputs.configured == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PKGVER: ${{ needs.resolve.outputs.version }}
+          SHORT_SHA: ${{ needs.resolve.outputs.short_sha }}
         run: |
           set -euo pipefail
-          TAG="${{ github.event.release.tag_name }}"
-          PKGVER="${TAG#v}"
-          SHORT_SHA=$(git rev-parse --short=7 HEAD)
-
           # Checksums come from the exact assets that were just uploaded, not
           # from a local rebuild — a PKGBUILD must describe what users will
           # actually download.
-          gh release download "$TAG" --repo "${{ github.repository }}" \
+          gh release download "$RELEASE_TAG" --repo "$GH_REPO" \
             --pattern "*-$SHORT_SHA-linux-x64.tar.gz" \
             --pattern "*-$SHORT_SHA-linux-arm64.tar.gz" --dir dl
           SHA_X64=$(sha256sum "dl/Hasht-$PKGVER-$SHORT_SHA-linux-x64.tar.gz" | cut -d' ' -f1)
@@ -252,6 +305,7 @@ jobs:
       #   if: steps.guard.outputs.configured == 'true'
       #   env:
       #     AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+      #     RELEASE_TAG: ${{ github.event.release.tag_name }}
       #   run: |
       #     set -euo pipefail
       #     mkdir -p ~/.ssh
@@ -272,5 +326,5 @@ jobs:
       #       exit 0
       #     fi
       #     git add PKGBUILD .SRCINFO
-      #     git commit -m "Update to ${{ github.event.release.tag_name }}"
+      #     git commit -m "Update to $RELEASE_TAG"
       #     git push
