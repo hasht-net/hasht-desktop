@@ -10,6 +10,7 @@ function harness() {
   const windows = [];
   const bounds = {};
   const prompts = [];
+  const external = [];
   let request;
   let gesture;
   let nextId = 1;
@@ -23,7 +24,14 @@ function harness() {
       this.handlers = {};
       this.destroyed = false;
       this.focused = 0;
-      this.webContents = { id: nextId++, mainFrame: { url: "https://chat.example.com/" }, on() {}, setWindowOpenHandler() {} };
+      const listeners = new Map();
+      this.webContents = {
+        id: nextId++,
+        mainFrame: { url: "https://chat.example.com/", origin: "https://chat.example.com" },
+        on: (name, handler) => listeners.set(name, handler),
+        emit: (name, ...args) => listeners.get(name)?.(...args),
+        setWindowOpenHandler(handler) { this.openHandler = handler; },
+      };
       windows.push(this);
     }
     loadURL(url) { this.url = url; }
@@ -43,7 +51,7 @@ function harness() {
     require(name) {
       if (name === "electron") return {
         app: { getVersion: () => "test" }, nativeTheme: { shouldUseDarkColors: true }, BrowserWindow: Window,
-        session: { fromPartition: () => serverSession }, shell: {}, screen: { getAllDisplays: () => [] },
+        session: { fromPartition: () => serverSession }, shell: { openExternal: (url) => external.push(url) }, screen: { getAllDisplays: () => [] },
         ipcMain: { on(channel, handler) { if (channel === "clipboard-paste-gesture") gesture = handler; } },
         dialog: { showMessageBox: async (win) => { prompts.push(win); return { response: 0 }; } },
       };
@@ -68,7 +76,7 @@ function harness() {
   };
   const readClipboard = (win) =>
     new Promise((resolve) => request(win.webContents, "clipboard-read", resolve, { requestingUrl: "https://chat.example.com/" }));
-  return { exports, entry, server, windows, bounds, prompts, paste, readClipboard };
+  return { exports, entry, server, windows, bounds, prompts, external, paste, readClipboard };
 }
 
 test("only a thread path opens, at the server's own origin", () => {
@@ -105,13 +113,39 @@ test("a thread window is a server page but not the server window", () => {
   const { exports, entry, server, windows } = harness();
   exports.openThreadWindow(entry, `/threads/${ROOT}`);
   const thread = windows[1];
-  assert.equal(exports.serverIdForWebContents(thread.webContents.id), "server");
-  assert.equal(exports.serverWindowIdForWebContents(thread.webContents.id), undefined);
-  assert.equal(exports.serverWindowIdForWebContents(server.webContents.id), "server");
+  const page = ({ webContents: sender }) => exports.serverPageForIpc({ sender, senderFrame: sender.mainFrame });
+  assert.equal(page(thread).entry.id, "server");
+  assert.equal(page(thread).role, "thread");
+  assert.equal(page(server).role, "server");
   assert.equal(exports.getAllServerWindows().length, 1);
   assert.equal(exports.getAllServerPageWindows().length, 2);
   thread.destroy();
-  assert.equal(exports.serverIdForWebContents(thread.webContents.id), undefined);
+  assert.equal(page(thread), undefined);
+});
+
+test("server, thread and same-origin popup redirects cannot leave the configured origin", () => {
+  const { exports, entry, server, windows, external } = harness();
+  exports.openThreadWindow(entry, `/threads/${ROOT}`);
+  const thread = windows[1];
+  const popup = new server.constructor({});
+  const sameOrigin = "https://chat.example.com/channel";
+  const otherOrigin = "https://chat.example.com:8443/channel";
+  assert.equal(server.webContents.openHandler({ url: sameOrigin }).action, "allow");
+  server.webContents.emit("did-create-window", popup);
+
+  for (const win of [server, thread, popup]) {
+    const blocked = (name, url, isMainFrame = true) => {
+      let prevented = false;
+      win.webContents.emit(name, { url, isMainFrame, preventDefault() { prevented = true; } });
+      return prevented;
+    };
+    assert.equal(blocked("will-redirect", sameOrigin), false);
+    assert.equal(blocked("will-redirect", otherOrigin, false), false);
+    assert.equal(blocked("will-redirect", otherOrigin), true);
+    assert.equal(blocked("will-redirect", "file:///tmp/example"), true);
+    assert.equal(blocked("will-navigate", otherOrigin), true);
+  }
+  assert.deepEqual(external, Array(6).fill(otherOrigin));
 });
 
 test("closing a thread window closes it instead of hiding it", () => {

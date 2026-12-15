@@ -9,6 +9,7 @@ import {
   shell,
 } from "electron";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ServerEntry } from "./serverStore";
 import {
   getActiveServer,
@@ -62,6 +63,7 @@ const serverWindows = new Map<string, BrowserWindow>();
 const threadWindows = new Map<string, BrowserWindow>();
 const THREAD_PATH = /^\/threads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 let pickerWindow: BrowserWindow | null = null;
+const pickerPath = path.join(__dirname, "../../src/renderer-picker/picker.html");
 let isQuitting = false;
 const focusedServerIds = new Set<string>();
 let activatingWindows = false;
@@ -70,14 +72,27 @@ export function setQuitting(value: boolean): void {
   isQuitting = value;
 }
 
-export function serverIdForWebContents(webContentsId: number): string | undefined {
-  return serverPages.get(webContentsId)?.entry.id;
+type IpcSender = Pick<Electron.IpcMainEvent, "sender" | "senderFrame">;
+
+export function serverPageForIpc({ sender, senderFrame }: IpcSender): ServerPage | undefined {
+  const page = serverPages.get(sender.id);
+  if (!page || !senderFrame || senderFrame !== sender.mainFrame) return;
+  if (senderFrame.origin !== new URL(page.entry.url).origin) return;
+  return page;
 }
 
-/** Only the server's main window, for unread counts and notification clicks. */
-export function serverWindowIdForWebContents(webContentsId: number): string | undefined {
-  const page = serverPages.get(webContentsId);
-  return page?.role === "server" ? page.entry.id : undefined;
+export function fromPicker({ sender, senderFrame }: IpcSender): boolean {
+  return !!senderFrame && sender === pickerWindow?.webContents &&
+    senderFrame === sender.mainFrame && isPickerUrl(senderFrame.url);
+}
+
+function isPickerUrl(url: string): boolean {
+  try {
+    const candidate = new URL(url);
+    return !candidate.search && !candidate.hash && fileURLToPath(candidate) === pickerPath;
+  } catch {
+    return false;
+  }
 }
 
 // One BrowserWindow + one isolated session partition per server (matches
@@ -267,34 +282,17 @@ function openServerPageWindow(
   if (!clipboardGestureListenerInstalled) {
     ipcMain.on("clipboard-paste-gesture", (event) => {
       event.returnValue = false;
-      const page = serverPages.get(event.sender.id);
-      if (!page || event.senderFrame !== page.win.webContents.mainFrame) return;
-      if (!isSameOrigin(event.senderFrame.url, page.entry.url)) return;
+      const page = serverPageForIpc(event);
+      if (!page) return;
       page.pasteGestureAt = Date.now();
       event.returnValue = true;
     });
     clipboardGestureListenerInstalled = true;
   }
 
-  enableSpelling(win.webContents);
+  enableSpelling(win.webContents, (event) => !!serverPageForIpc(event));
 
-  // Everything on the server's own origin stays in-window; anything else
-  // (e.g. a link-preview target, an external link in a message) opens in
-  // the OS default browser instead of becoming a second app window.
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    // /api/ URLs (attachments, image originals) are files, not app pages.
-    if (isSameOrigin(url, entry.url) && !isApiPath(url)) {
-      return { action: "allow" };
-    }
-    openExternal(url);
-    return { action: "deny" };
-  });
-
-  win.webContents.on("will-navigate", (event, url) => {
-    if (isSameOrigin(url, entry.url)) return;
-    event.preventDefault();
-    openExternal(url);
-  });
+  guardServerNavigation(win.webContents, entry.url);
 
   // Captured up front: `closed` fires after the native object is gone, so
   // reaching for win.webContents there throws "Object has been destroyed".
@@ -302,6 +300,29 @@ function openServerPageWindow(
   serverPages.set(webContentsId, { entry, win, role, pasteGestureAt: null });
   win.on("closed", () => serverPages.delete(webContentsId));
   return win;
+}
+
+function guardServerNavigation(contents: Electron.WebContents, serverUrl: string): void {
+  // Everything on the server's own origin stays in-window; anything else
+  // (e.g. a link-preview target, an external link in a message) opens in
+  // the OS default browser instead of becoming a second app window.
+  contents.setWindowOpenHandler(({ url }) => {
+    // /api/ URLs (attachments, image originals) are files, not app pages.
+    if (isSameOrigin(url, serverUrl) && !isApiPath(url)) {
+      return { action: "allow" };
+    }
+    openExternal(url);
+    return { action: "deny" };
+  });
+
+  const guard = (event: Electron.Event<Electron.WebContentsWillRedirectEventParams>) => {
+    if (!event.isMainFrame || isSameOrigin(event.url, serverUrl)) return;
+    event.preventDefault();
+    openExternal(event.url);
+  };
+  contents.on("will-navigate", guard);
+  contents.on("will-redirect", guard);
+  contents.on("did-create-window", (child) => guardServerNavigation(child.webContents, serverUrl));
 }
 
 async function askClipboardRead(
@@ -424,9 +445,14 @@ export function openPickerWindow(): BrowserWindow {
   // __dirname-relative, not app.getAppPath(): the latter is the repo root under
   // `electron .` but dist/main under `electron dist/main/main.js` (what the dev
   // script runs), which broke the picker outright.
-  pickerWindow.loadFile(
-    path.join(__dirname, "../../src/renderer-picker/picker.html"),
-  );
+  pickerWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  pickerWindow.webContents.on("will-navigate", (event) => {
+    if (!isPickerUrl(event.url)) event.preventDefault();
+  });
+  pickerWindow.webContents.on("will-redirect", (event) => {
+    if (event.isMainFrame && !isPickerUrl(event.url)) event.preventDefault();
+  });
+  pickerWindow.loadFile(pickerPath);
   pickerWindow.on("closed", () => (pickerWindow = null));
   return pickerWindow;
 }
@@ -495,7 +521,9 @@ function isApiPath(url: string): boolean {
 
 function isSameOrigin(url: string, serverUrl: string): boolean {
   try {
-    return new URL(url).origin === new URL(serverUrl).origin;
+    const target = new URL(url);
+    return (target.protocol === "https:" || target.protocol === "http:") &&
+      target.origin === new URL(serverUrl).origin;
   } catch {
     return false;
   }

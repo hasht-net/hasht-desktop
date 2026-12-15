@@ -36,7 +36,7 @@ release.
   code to compare. `native-auth:start` still returns the deprecated
   `match_code` for pages from older servers.
   `hasht://signin?server=<origin>` (the web app's "Sign in to the App") runs the
-  same flow from a browser: a dialog confirms the host first, https origins
+  same flow from a browser: a dialog confirms the host before contacting it, https origins
   only, and a new server is added only once sign-in succeeds.
 - `src/main/updater.ts` — `electron-updater` wiring against the GitHub
   releases feed configured in `electron-builder.yml`'s `publish:` block.
@@ -45,7 +45,8 @@ release.
   state via `getUpdateState` / `queueUpdate` / `installUpdate`.
 - `src/main/loginItem.ts` — "Open at Login" (tray, macOS app menu, picker, and
   the page's settings and one-time offer via `chatDesktop`; the offer is
-  remembered per device in `serverStore`): Electron login items on
+  remembered per device in `serverStore`). Server pages need native confirmation
+  to change the setting. Electron login items on
   macOS/Windows, an XDG autostart entry on Linux.
   A login launch keeps the server window hidden in the tray.
   `build/installer.nsh` removes the Windows Run value on uninstall.

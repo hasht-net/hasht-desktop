@@ -25,7 +25,7 @@ function load() {
     once() {},
     send: (channel, payload) => sent.push([channel, payload]),
   };
-  exports.enableSpelling(contents);
+  exports.enableSpelling(contents, ({ senderFrame }) => senderFrame === contents.mainFrame);
   const rightClick = (params) => listeners["context-menu"]({}, {
     isEditable: true, misspelledWord: "", dictionarySuggestions: [], ...params,
   });

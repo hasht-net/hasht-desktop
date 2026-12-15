@@ -21,7 +21,7 @@ function permissionHandlers(platform, { dialogResponse = 0 } = {}) {
       window = this;
       this.webContents = {
         id: 1,
-        mainFrame: { url: "https://chat.example.com/" },
+        mainFrame: { url: "https://chat.example.com/", origin: "https://chat.example.com" },
         on() {},
         setWindowOpenHandler() {},
       };

@@ -10,7 +10,7 @@ const LEARN_WINDOW_MS = 30_000;
 const learnHandlers = new Map<number, (event: Electron.IpcMainInvokeEvent) => boolean>();
 let learnListenerInstalled = false;
 
-export function enableSpelling(contents: WebContents): void {
+export function enableSpelling(contents: WebContents, isAuthorized: (event: Electron.IpcMainInvokeEvent) => boolean): void {
   let clicked: { word: string; at: number } | null = null;
   contents.on("context-menu", (_event, params) => {
     if (!params.isEditable) return;
@@ -27,7 +27,7 @@ export function enableSpelling(contents: WebContents): void {
   }
   const id = contents.id;
   learnHandlers.set(id, (event) => {
-    if (event.senderFrame !== contents.mainFrame) return false;
+    if (!isAuthorized(event)) return false;
     const word = clicked && Date.now() - clicked.at <= LEARN_WINDOW_MS ? clicked.word : null;
     clicked = null;
     return word ? contents.session.addWordToSpellCheckerDictionary(word) : false;
