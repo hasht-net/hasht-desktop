@@ -102,10 +102,13 @@ jobs:
             [ -n "${!name}" ] || { echo "::error::Missing signing configuration: $name"; exit 1; }
           done
           trap 'rm -f build/embedded.provisionprofile' EXIT
-          (umask 077; printf '%s' "$MAS_PROFILE" | base64 --decode > build/embedded.provisionprofile)
+          (umask 022; printf '%s' "$MAS_PROFILE" | base64 --decode > build/embedded.provisionprofile)
           unset MAS_PROFILE
           npx --no-install electron-builder --config electron-builder.mas.yml --mac mas --universal --publish never --config.buildVersion="$BUILD_NUMBER" --config.mac.bundleShortVersion="$APPLE_VERSION"
           pkgutil --check-signature release/mas-universal/*.pkg
+      - name: Verify TestFlight app permissions
+        if: env.BUILD_CHANNEL == 'testflight'
+        run: bash workflow/scripts/verify-mas-permissions.sh release/mas-universal/Hasht.app
       - name: Build signed direct installers
         if: env.BUILD_CHANNEL == 'direct'
         env:
