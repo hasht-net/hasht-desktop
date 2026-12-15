@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { mkdtempSync, rmSync, statSync, writeFileSync } = require("node:fs");
+const { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
@@ -12,6 +12,31 @@ function workspace(t) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   return cwd;
 }
+
+test("TestFlight app permission check rejects unreadable files and inaccessible directories", (t) => {
+  const cwd = workspace(t);
+  const app = path.join(cwd, "Hasht.app");
+  const contents = path.join(app, "Contents");
+  const profile = path.join(contents, "embedded.provisionprofile");
+  mkdirSync(contents, { recursive: true });
+  for (const directory of [app, contents]) chmodSync(directory, 0o755);
+  writeFileSync(profile, "fixture");
+  const script = path.resolve(__dirname, "../scripts/verify-mas-permissions.sh");
+  const verify = () => spawnSync("bash", [script, app], { encoding: "utf8" });
+
+  chmodSync(profile, 0o600);
+  const badFile = verify();
+  assert.equal(badFile.status, 1);
+  assert.match(badFile.stderr, /embedded\.provisionprofile/);
+  chmodSync(profile, 0o644);
+  chmodSync(contents, 0o744);
+  const badDirectory = verify();
+  assert.equal(badDirectory.status, 1);
+  assert.match(badDirectory.stderr, /Hasht\.app\/Contents/);
+  chmodSync(contents, 0o755);
+  const pass = verify();
+  assert.equal(pass.status, 0, pass.stderr);
+});
 
 test("macOS signing protects the notarization key without restricting build output", (t) => {
   const cwd = workspace(t);
