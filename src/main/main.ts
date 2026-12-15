@@ -46,7 +46,9 @@ import {
   getUpdateState,
   initAutoUpdater,
   installUpdate,
+  prereleaseUpdates,
   queueUpdate,
+  setPrereleaseUpdates,
 } from "./updater";
 import { openScreenCaptureSettings, screenCaptureStatus } from "./screenShare";
 import { getDateTimePreferences } from "./dateTimePreferences";
@@ -231,6 +233,8 @@ const trayCallbacks = {
   onCheckForUpdates: () => void checkForUpdatesFromMenu(),
   readyUpdateVersion,
   onInstallUpdate: installUpdate,
+  prereleaseUpdates,
+  onTogglePrereleaseUpdates: setPrereleaseUpdates,
   openAtLogin,
   onToggleOpenAtLogin: toggleOpenAtLogin,
   onQuit: () => app.quit(),
@@ -243,6 +247,8 @@ const appMenuCallbacks = {
   onCheckForUpdates: () => void checkForUpdatesFromMenu(),
   readyUpdateVersion,
   onInstallUpdate: installUpdate,
+  prereleaseUpdates,
+  onTogglePrereleaseUpdates: setPrereleaseUpdates,
   openAtLogin,
   onToggleOpenAtLogin: toggleOpenAtLogin,
   onQuit: () => app.quit(),

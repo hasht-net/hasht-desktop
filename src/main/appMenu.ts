@@ -7,6 +7,9 @@ export interface AppMenuCallbacks {
   onCheckForUpdates: () => void;
   readyUpdateVersion: () => string | null;
   onInstallUpdate: () => void;
+  /** null when this build doesn't update itself. */
+  prereleaseUpdates: () => boolean | null;
+  onTogglePrereleaseUpdates: (enabled: boolean) => void;
   openAtLogin: () => boolean | null;
   onToggleOpenAtLogin: (enabled: boolean) => void;
   onAbout: () => void;
@@ -21,9 +24,18 @@ export function buildAppMenu(callbacks: AppMenuCallbacks): void {
   const isMac = process.platform === "darwin";
   const servers: ServerEntry[] = listServers();
 
-  const updateItems: MenuItemConstructorOptions[] = callbacks.readyUpdateVersion()
-    ? [{ label: "Restart to Install Update", click: callbacks.onInstallUpdate }]
-    : [];
+  const prerelease = callbacks.prereleaseUpdates();
+  const updateItems: MenuItemConstructorOptions[] = [
+    ...(prerelease === null ? [] : [{
+      label: "Include Beta Updates",
+      type: "checkbox" as const,
+      checked: prerelease,
+      click: (item: Electron.MenuItem) => callbacks.onTogglePrereleaseUpdates(item.checked),
+    }]),
+    ...(callbacks.readyUpdateVersion()
+      ? [{ label: "Restart to Install Update", click: callbacks.onInstallUpdate }]
+      : []),
+  ];
 
   const loginChecked = callbacks.openAtLogin();
   const loginItems: MenuItemConstructorOptions[] = loginChecked === null ? [] : [{
