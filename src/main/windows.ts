@@ -151,12 +151,12 @@ export function openServerWindow(entry: ServerEntry, { show = true } = {}): Brow
     focusedServerIds.delete(entry.id);
   });
 
-  // 'resized'/'moved' fire once the user lets go, not on every intermediate
-  // frame of the drag — persisting on `closed` would miss the final state
-  // when the app quits via Cmd+Q instead of a window close.
+  // Electron emits `resize` and `move` (not `resized`/`moved`). Persist here
+  // as well as on close so the last geometry survives a normal app quit.
   const persistBounds = () => setWindowBounds(entry.id, win.getBounds());
-  win.on("resized", persistBounds);
-  win.on("moved", persistBounds);
+  win.on("resize", persistBounds);
+  win.on("move", persistBounds);
+  win.on("close", persistBounds);
 
   serverWindows.set(entry.id, win);
   return win;
@@ -192,8 +192,9 @@ export function openThreadWindow(entry: ServerEntry, path: string): boolean {
 
   // One shared size and position for every thread window of the server.
   const persistBounds = () => setWindowBounds(boundsId, win.getBounds());
-  win.on("resized", persistBounds);
-  win.on("moved", persistBounds);
+  win.on("resize", persistBounds);
+  win.on("move", persistBounds);
+  win.on("close", persistBounds);
   win.on("closed", () => threadWindows.delete(key));
   threadWindows.set(key, win);
   return true;
