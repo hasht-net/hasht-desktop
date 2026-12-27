@@ -40,11 +40,13 @@ openssl pkey -in desktop-update-private.pem -pubout -out desktop-update-public.p
   `APPIMAGE_SIGNING_PRIVATE_KEY` environment secret, now shared by NSIS and
   AppImage. If it is already configured, keep using that key. Never commit the
   private key.
-- Replace `build/update-signing-public.pem` with `desktop-update-public.pem` in a
-  reviewed commit before cutting a release tag. With the checked-in placeholder
-  and no private key, the workflow warns and publishes without detached signatures.
-  The placeholder disables NSIS and AppImage auto-updates; those builds must be
-  updated manually. NSIS auto-updates also require an Authenticode publisher.
+- `build/update-signing-public.pem` holds the publisher's public key. To rotate
+  it, replace it with `desktop-update-public.pem` in a reviewed commit before
+  cutting a release tag. With a real key checked in, a release without
+  `APPIMAGE_SIGNING_PRIVATE_KEY`, or with a mismatched one, fails. (A build
+  carrying the old placeholder text disables NSIS and AppImage auto-updates and
+  must be updated manually.) NSIS auto-updates also require an Authenticode
+  publisher.
 
 The signing step checks the keypair, metadata, and SHA-512 on disk and writes
 one `.sig` next to every updater installer (`.exe.sig` or `.AppImage.sig`).
