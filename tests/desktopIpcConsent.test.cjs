@@ -103,6 +103,7 @@ async function setup({ dialogResponse = 1, rootProbes = {}, manifestUrl, failedM
       setOpenAtLoginOffered() { offered = true; },
     },
     "./appMenu": { buildAppMenu() {} },
+    "./audioRecovery": { startAudioRecovery() {} },
     "./tray": { initTray() {}, refreshTrayMenu() {} },
     "./updater": { initAutoUpdater() {} },
     "./screenShare": { enableScreenShare() {} },

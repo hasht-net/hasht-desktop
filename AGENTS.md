@@ -58,6 +58,11 @@ release.
   macOS/Windows, an XDG autostart entry on Linux.
   A login launch keeps the server window hidden in the tray.
   `build/installer.nsh` removes the Windows Run value on uninstall.
+- `src/main/audioRecovery.ts` — Linux only: restarts Chromium's audio process
+  when it lost PulseAudio/PipeWire (no devices until an app restart) or started
+  before it (stuck on raw ALSA). Its device probe also makes Chromium send
+  pages `devicechange` after a hotplug. `hasht-chat`'s `VoiceEngine` restores a
+  call's audio afterwards.
 - `src/main/screenShare.ts` — display-media handler (Electron refuses
   `getDisplayMedia` without one), preferring the OS picker; plus the macOS
   screen-recording status/settings the page can't reach itself.
