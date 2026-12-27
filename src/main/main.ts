@@ -1,4 +1,5 @@
 import { registerAppImageProtocol } from "./appImageProtocol";
+import { startAudioRecovery } from "./audioRecovery";
 import { browserSignInOptions, continuationPath } from "./authContinuation";
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, shell, webContents } from "electron";
 import { randomUUID } from "node:crypto";
@@ -26,6 +27,7 @@ import {
   forgetServerAccount,
   openThreadWindow,
   fromPicker,
+  loadedServerPages,
   serverPageForIpc,
   setQuitting,
   showServerWindowForThread,
@@ -261,6 +263,7 @@ app.whenReady().then(() => {
   buildAppMenu(appMenuCallbacks);
   initAutoUpdater(refreshMenus);
   refreshOpenAtLogin();
+  startAudioRecovery(loadedServerPages);
 
   ipcMain.handle("date-time:preferences", (event) => {
     if (!serverPageForIpc(event)) {

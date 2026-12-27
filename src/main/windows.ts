@@ -84,6 +84,14 @@ export function serverPageForIpc({ sender, senderFrame }: IpcSender): ServerPage
   return page;
 }
 
+/** Contents showing their server's own page, past any load or error screen. */
+export function loadedServerPages(): Electron.WebContents[] {
+  return [...serverPages.values()]
+    .filter(({ entry, win }) => !win.isDestroyed() && !win.webContents.isLoadingMainFrame() &&
+      win.webContents.mainFrame.origin === new URL(entry.url).origin)
+    .map(({ win }) => win.webContents);
+}
+
 export function fromPicker({ sender, senderFrame }: IpcSender): boolean {
   return !!senderFrame && sender === pickerWindow?.webContents &&
     senderFrame === sender.mainFrame && isPickerUrl(senderFrame.url);
