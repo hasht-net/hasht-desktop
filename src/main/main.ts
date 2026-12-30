@@ -45,6 +45,7 @@ import {
 import { getServerWindow } from "./windows";
 import {
   checkForUpdatesFromMenu,
+  confirmInstallUpdate,
   getUpdateState,
   initAutoUpdater,
   installUpdate,
@@ -365,9 +366,10 @@ app.whenReady().then(() => {
     const target = securityManagementUrl(event, ticket, state);
     try { registerAppImageProtocol(); }
     catch (error) { throw new Error(`Could not register Hasht to receive the browser's reply. ${(error as Error).message} Then try again.`); }
-    const result = waitForStepUp(event.sender.id, state);
+    const owner = event.sender.id;
+    const result = waitForStepUp(owner, state);
     try { await shell.openExternal(target); }
-    catch (err) { cancelStepUp(event.sender.id); throw err; }
+    catch (err) { cancelStepUp(owner, state); throw err; }
     return result;
   });
 
@@ -420,7 +422,8 @@ app.whenReady().then(() => {
     if (serverPageForIpc(event)) queueUpdate();
   });
   ipcMain.handle("update:install", (event) => {
-    if (serverPageForIpc(event)) installUpdate();
+    const page = serverPageForIpc(event);
+    if (page) return confirmInstallUpdate(page.win);
   });
 
   // Only Hasht itself can be added, so a server page can do no more than the tray.

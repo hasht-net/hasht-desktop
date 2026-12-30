@@ -5,6 +5,7 @@ const { test } = require("node:test");
 const vm = require("node:vm");
 
 const ROOT = "0b6f6c2e-6a0e-4c1e-9f61-2d7b3c4a5e6f";
+const threadPath = (index) => `/threads/${ROOT.slice(0, -2)}${index.toString(16).padStart(2, "0")}`;
 
 function harness() {
   const windows = [];
@@ -107,6 +108,33 @@ test("popping out the same thread again focuses its window", () => {
   windows[1].destroy();
   exports.openThreadWindow(entry, `/threads/${ROOT}`);
   assert.equal(windows.length, 3);
+});
+
+test("a server can have eight thread windows and can still focus an existing thread at capacity", () => {
+  const { exports, entry, windows } = harness();
+  for (let i = 0; i < 8; i++) assert.equal(exports.openThreadWindow(entry, threadPath(i)), true);
+  assert.equal(exports.openThreadWindow(entry, threadPath(8)), false);
+  assert.equal(exports.openThreadWindow(entry, threadPath(0)), true);
+  assert.equal(windows.length, 9);
+  assert.equal(windows[1].focused, 1);
+  windows[1].destroy();
+  assert.equal(exports.openThreadWindow(entry, threadPath(8)), true);
+});
+
+test("the app allows sixteen thread windows across servers and still focuses existing threads", () => {
+  const { exports, entry, windows } = harness();
+  const other = { ...entry, id: "other", url: "https://other.example.com" };
+  const third = { ...entry, id: "third", url: "https://third.example.com" };
+  for (let i = 0; i < 8; i++) {
+    assert.equal(exports.openThreadWindow(entry, threadPath(i)), true);
+    assert.equal(exports.openThreadWindow(other, threadPath(i)), true);
+  }
+  assert.equal(exports.openThreadWindow(third, threadPath(0)), false);
+  assert.equal(exports.openThreadWindow(other, threadPath(0)), true);
+  assert.equal(windows.length, 17);
+  assert.equal(windows[2].focused, 1);
+  windows[2].destroy();
+  assert.equal(exports.openThreadWindow(third, threadPath(0)), true);
 });
 
 test("a thread window is a server page but not the server window", () => {

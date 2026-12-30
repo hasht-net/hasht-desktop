@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { app, dialog, net, powerMonitor } from "electron";
+import { app, dialog, net, powerMonitor, type BrowserWindow, type MessageBoxOptions } from "electron";
 import Store from "electron-store";
 import { autoUpdater as defaultUpdater, type AppUpdater } from "electron-updater";
 import { VerifiedAppImageUpdater } from "./appImageUpdater";
@@ -144,6 +144,20 @@ export function installUpdate(): void {
   autoUpdater.quitAndInstall();
 }
 
+export async function confirmInstallUpdate(win?: BrowserWindow): Promise<void> {
+  if (state !== "ready") return;
+  const options: MessageBoxOptions = {
+    type: "info",
+    buttons: ["Restart Now", "Later"],
+    defaultId: win ? 1 : 0,
+    cancelId: 1,
+    message: `Hasht ${version} is ready to install.`,
+    detail: "Restart to finish updating, or it will be applied the next time you quit.",
+  };
+  const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+  if (response === 0 && !win?.isDestroyed()) installUpdate();
+}
+
 /** Wired to a "Check for Updates…" menu item — always gives the user feedback,
  *  including "you're up to date" and errors, unlike the silent background run. */
 export async function checkForUpdatesFromMenu(): Promise<void> {
@@ -177,16 +191,7 @@ export async function checkForUpdatesFromMenu(): Promise<void> {
     return;
   }
   if (state === "ready") {
-    const { response } = await dialog.showMessageBox({
-      type: "info",
-      buttons: ["Restart Now", "Later"],
-      defaultId: 0,
-      cancelId: 1,
-      message: `Hasht ${version} is ready to install.`,
-      detail: "Restart to finish updating, or it will be applied the next time you quit.",
-    });
-    if (response === 0) installUpdate();
-    return;
+    return confirmInstallUpdate();
   }
   if (state === "downloading") {
     await dialog.showMessageBox({ type: "info", message: `Hasht ${version} is downloading.` });

@@ -44,7 +44,14 @@ function load({
       if (name === 'node:path') return path;
       if (name === 'electron') return {
         app: { isPackaged: packaged, getVersion: () => version },
-        dialog: { showMessageBox: async options => { calls.push(options.message); return { response }; } },
+        dialog: { showMessageBox: async (parent, options) => {
+          if (options) {
+            assert.equal(parent, win);
+            assert.equal(options.defaultId, options.cancelId);
+          }
+          calls.push((options ?? parent).message);
+          return { response };
+        } },
         net: { isOnline: () => env.online },
         powerMonitor: power,
       };
@@ -77,7 +84,7 @@ function load({
   let changes = 0;
   const init = () => exported.initAutoUpdater(() => changes++);
   return {
-    ...exported, init, updater, power, calls, timers, env, sent,
+    ...exported, init, updater, power, calls, timers, env, sent, win,
     saved: () => data.updater,
     changes: () => changes,
     state: () => exported.getUpdateState().state,
@@ -209,6 +216,21 @@ test('install restarts only once an update is staged, with close handlers releas
   app.updater.emit('update-downloaded', { version: '0.1.16' });
   app.installUpdate();
   assert.deepEqual(app.calls, ['quitting:true', 'install']);
+});
+
+test('a renderer-requested restart requires accepting native confirmation', async () => {
+  for (const response of [0, 1]) {
+    const app = load({ response });
+    app.init();
+    await app.confirmInstallUpdate(app.win);
+    assert.deepEqual(app.calls, []);
+    app.updater.emit('update-downloaded', { version: '0.1.16' });
+    await app.confirmInstallUpdate(app.win);
+    assert.deepEqual(app.calls, [
+      'Hasht 0.1.16 is ready to install.',
+      ...(response === 0 ? ['quitting:true', 'install'] : []),
+    ]);
+  }
 });
 
 test('a downloaded update never raises a dialog by itself', async () => {
