@@ -29,7 +29,7 @@ const pending = new Map<string, PendingHandoff>();
 // fail and show an error after the first had already signed the user in.
 const redeeming = new Set<string>();
 
-export interface AuthResult {
+interface AuthResult {
   serverId: string;
   /** The server's own auth response, passed through to the page untouched. */
   auth: unknown;

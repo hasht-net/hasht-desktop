@@ -12,7 +12,7 @@ export interface ServerEntry {
   clipboardRead?: "granted" | "denied";
 }
 
-export interface WindowBounds {
+interface WindowBounds {
   x: number;
   y: number;
   width: number;

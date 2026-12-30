@@ -17,7 +17,7 @@ function linuxExecutable(): string {
   return process.env.APPIMAGE || process.execPath;
 }
 
-export function autostartEntry(executable: string): string {
+function autostartEntry(executable: string): string {
   return [
     "[Desktop Entry]", "Type=Application", "Name=Hasht",
     `Exec=${desktopExec(executable, LOGIN_ARG)}`,
