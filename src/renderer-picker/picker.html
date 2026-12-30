@@ -152,7 +152,6 @@
 
       .servers { display: grid; gap: 6px; }
       .server { border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-input); }
-      .server[data-active="true"] { border-color: var(--brand-text); }
       .server-head { display: flex; align-items: center; gap: 4px; padding: 3px 5px 3px 0; }
       .meta {
         flex: 1;
@@ -311,7 +310,7 @@
           </div>
         </div>
 
-        <div class="card" id="card-selfhosted" data-choice="selfhosted">
+        <div class="card" data-choice="selfhosted">
           <button class="card-head" type="button" aria-expanded="false">
             <span class="card-title">Self-hosted</span>
             <span class="card-sub">Connect to a Hasht server you or your team runs.</span>
