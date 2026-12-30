@@ -65,6 +65,8 @@ const serverWindows = new Map<string, BrowserWindow>();
 // Keyed by `${serverId} ${path}`, so popping out a thread again focuses it.
 const threadWindows = new Map<string, BrowserWindow>();
 const THREAD_PATH = /^\/threads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_THREADS_PER_SERVER = 8;
+const MAX_THREADS_TOTAL = 16;
 let pickerWindow: BrowserWindow | null = null;
 const pickerPath = path.join(__dirname, "../../src/renderer-picker/picker.html");
 let isQuitting = false;
@@ -181,6 +183,10 @@ export function openThreadWindow(entry: ServerEntry, path: string): boolean {
     existing.focus();
     return true;
   }
+
+  if (threadWindows.size >= MAX_THREADS_TOTAL) return false;
+  const openThreads = [...serverPages.values()].filter((page) => page.role === "thread" && page.entry.id === entry.id);
+  if (openThreads.length >= MAX_THREADS_PER_SERVER) return false;
 
   const boundsId = threadWindowBoundsId(entry.id);
   const win = openServerPageWindow(
@@ -313,7 +319,7 @@ function openServerPageWindow(
     clipboardGestureListenerInstalled = true;
   }
 
-  enableSpelling(win.webContents, (event) => !!serverPageForIpc(event));
+  enableSpelling(win.webContents, (senderFrame) => !!serverPageForIpc({ sender: win.webContents, senderFrame }));
 
   guardServerNavigation(win.webContents, entry.url);
 

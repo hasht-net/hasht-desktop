@@ -105,7 +105,7 @@ async function setup({ dialogResponse = 1, rootProbes = {}, manifestUrl, failedM
     "./appMenu": { buildAppMenu() {} },
     "./audioRecovery": { startAudioRecovery() {} },
     "./tray": { initTray() {}, refreshTrayMenu() {} },
-    "./updater": { initAutoUpdater() {} },
+    "./updater": { initAutoUpdater() {}, confirmInstallUpdate: async (win) => timeline.push(["confirm-update", win]) },
     "./screenShare": { enableScreenShare() {} },
     "./spelling": { enableSpelling() {} },
     "./loginItem": {
@@ -183,6 +183,15 @@ test("picker IPC accepts Chromium's spelling of a bundled path containing bracke
   assert.match(encoded, /%5BTest%5D/);
   webContents.mainFrame.url = encoded.replace("%5BTest%5D", "[Test]");
   assert.equal(invoke("picker:open-at-login", event(webContents)), false);
+});
+
+test("only a registered server main frame can request native update confirmation", async () => {
+  const { event, invoke, openPicker, server, timeline } = await setup();
+  await invoke("update:install", event(openPicker().webContents));
+  await invoke("update:install", event(server.webContents, { ...server.webContents.mainFrame }));
+  assert.deepEqual(timeline, []);
+  await invoke("update:install", event());
+  assert.deepEqual(timeline, [["confirm-update", server]]);
 });
 
 test("Open at Login from a server confirms a device-wide change and remembers a canceled offer", async () => {

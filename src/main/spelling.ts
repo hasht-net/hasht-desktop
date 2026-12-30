@@ -10,10 +10,15 @@ const LEARN_WINDOW_MS = 30_000;
 const learnHandlers = new Map<number, (event: Electron.IpcMainInvokeEvent) => boolean>();
 let learnListenerInstalled = false;
 
-export function enableSpelling(contents: WebContents, isAuthorized: (event: Electron.IpcMainInvokeEvent) => boolean): void {
+export function enableSpelling(
+  contents: WebContents,
+  isAuthorized: (frame: Electron.WebFrameMain) => boolean,
+): void {
   let clicked: { word: string; at: number } | null = null;
   contents.on("context-menu", (_event, params) => {
-    if (!params.isEditable) return;
+    const { frame, frameURL } = params;
+    if (!params.isEditable || !frame || frame !== contents.mainFrame || !isAuthorized(frame)) return;
+    if (frameURL && URL.parse(frameURL)?.origin !== frame.origin) return;
     clicked = params.misspelledWord ? { word: params.misspelledWord, at: Date.now() } : null;
     contents.send("spelling-context", {
       word: params.misspelledWord,
@@ -27,7 +32,8 @@ export function enableSpelling(contents: WebContents, isAuthorized: (event: Elec
   }
   const id = contents.id;
   learnHandlers.set(id, (event) => {
-    if (!isAuthorized(event)) return false;
+    const { senderFrame } = event;
+    if (!senderFrame || senderFrame !== contents.mainFrame || !isAuthorized(senderFrame)) return false;
     const word = clicked && Date.now() - clicked.at <= LEARN_WINDOW_MS ? clicked.word : null;
     clicked = null;
     return word ? contents.session.addWordToSpellCheckerDictionary(word) : false;

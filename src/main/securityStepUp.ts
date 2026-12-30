@@ -1,36 +1,35 @@
 // Browser passkey step-ups for the app page: main opens the browser and waits
-// for its `hasht://step-up` callback. One at a time; a newer one replaces the
-// old. The code is useless without the page's own session, and the page must
+// for its `hasht://step-up` callback. Each owner can have one pending request.
+// The code is useless without the page's own session, and the page must
 // echo this step-up's random `state`, so a stray or forged callback is ignored.
 const STEP_UP_TIMEOUT_MS = 3 * 60_000;
 
 interface PendingStepUp {
-  owner: number;
   state: string;
   resolve: (code: string | null) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
-let pending: PendingStepUp | null = null;
+const pending = new Map<number, PendingStepUp>();
 
-function settle(code: string | null): void {
-  const current = pending;
+function settle(owner: number, code: string | null): void {
+  const current = pending.get(owner);
   if (!current) return;
-  pending = null;
+  pending.delete(owner);
   clearTimeout(current.timer);
   current.resolve(code);
 }
 
 /** Resolves with the callback's code, or null on cancel, timeout or replacement. */
 export function waitForStepUp(owner: number, state: string): Promise<string | null> {
-  settle(null);
+  settle(owner, null);
   return new Promise((resolve) => {
-    pending = { owner, state, resolve, timer: setTimeout(() => settle(null), STEP_UP_TIMEOUT_MS) };
+    pending.set(owner, { state, resolve, timer: setTimeout(() => cancelStepUp(owner, state), STEP_UP_TIMEOUT_MS) });
   });
 }
 
-export function cancelStepUp(owner: number): void {
-  if (pending?.owner === owner) settle(null);
+export function cancelStepUp(owner: number, state?: string): void {
+  if (state === undefined || pending.get(owner)?.state === state) settle(owner, null);
 }
 
 /**
@@ -46,11 +45,12 @@ export function completeStepUp(link: string): { owner: number | null } | null {
     return null;
   }
   if (url.protocol !== "hasht:" || url.hostname !== "step-up") return null;
-  if (!pending || url.searchParams.get("state") !== pending.state) return { owner: null };
-  const owner = pending.owner;
+  const state = url.searchParams.get("state");
+  const owner = [...pending].find(([, request]) => request.state === state)?.[0];
+  if (owner === undefined) return { owner: null };
   const code = url.searchParams.get("code");
-  if (code && /^[0-9a-f]{64}$/i.test(code)) settle(code);
-  else if (url.searchParams.get("cancelled") === "1") settle(null);
+  if (code && /^[0-9a-f]{64}$/i.test(code)) settle(owner, code);
+  else if (url.searchParams.get("cancelled") === "1") settle(owner, null);
   else return { owner: null };
   return { owner };
 }

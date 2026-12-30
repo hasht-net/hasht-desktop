@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { app, dialog, net, powerMonitor } from "electron";
+import { app, dialog, net, powerMonitor, type BrowserWindow, type MessageBoxOptions } from "electron";
 import Store from "electron-store";
 import { autoUpdater as defaultUpdater, type AppUpdater } from "electron-updater";
 import { VerifiedAppImageUpdater } from "./appImageUpdater";
@@ -19,6 +19,7 @@ const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 // Downloads normally wait for the user to opt in from the window bar. One they
 // have ignored this long downloads anyway, so nobody is stranded on an old build.
 const UNASKED_DOWNLOAD_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
+const RENDERER_CONFIRM_COOLDOWN_MS = 60_000;
 const IDLE_SECONDS = 10 * 60;
 // The away check only reads OS state; the jitter keeps clients from all
 // hitting the feed together after a release.
@@ -44,6 +45,8 @@ let version: string | null = null;
 let onChange: () => void = () => {};
 let autoUpdater: AppUpdater;
 let updatePublisher: ReturnType<typeof loadUpdatePublisher> | undefined;
+let confirmInFlight = false;
+let rendererConfirmAfter = 0;
 
 // Auto-updates against the GitHub releases the release workflow publishes.
 // The feed URL comes from electron-builder.yml's `publish` block, baked into
@@ -144,6 +147,30 @@ export function installUpdate(): void {
   autoUpdater.quitAndInstall();
 }
 
+export async function confirmInstallUpdate(win?: BrowserWindow): Promise<void> {
+  if (state !== "ready" || confirmInFlight) return;
+  if (win && Date.now() < rendererConfirmAfter) return;
+  const options: MessageBoxOptions = {
+    type: "info",
+    buttons: ["Restart Now", "Later"],
+    defaultId: win ? 1 : 0,
+    cancelId: 1,
+    message: `Hasht ${version} is ready to install.`,
+    detail: "Restart to finish updating, or it will be applied the next time you quit.",
+  };
+  confirmInFlight = true;
+  try {
+    const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
+    if (response === 0) {
+      if (!win?.isDestroyed()) installUpdate();
+    } else if (win) {
+      rendererConfirmAfter = Date.now() + RENDERER_CONFIRM_COOLDOWN_MS;
+    }
+  } finally {
+    confirmInFlight = false;
+  }
+}
+
 /** Wired to a "Check for Updates…" menu item — always gives the user feedback,
  *  including "you're up to date" and errors, unlike the silent background run. */
 export async function checkForUpdatesFromMenu(): Promise<void> {
@@ -177,16 +204,7 @@ export async function checkForUpdatesFromMenu(): Promise<void> {
     return;
   }
   if (state === "ready") {
-    const { response } = await dialog.showMessageBox({
-      type: "info",
-      buttons: ["Restart Now", "Later"],
-      defaultId: 0,
-      cancelId: 1,
-      message: `Hasht ${version} is ready to install.`,
-      detail: "Restart to finish updating, or it will be applied the next time you quit.",
-    });
-    if (response === 0) installUpdate();
-    return;
+    return confirmInstallUpdate();
   }
   if (state === "downloading") {
     await dialog.showMessageBox({ type: "info", message: `Hasht ${version} is downloading.` });
