@@ -2,7 +2,7 @@ import { registerAppImageProtocol } from "./appImageProtocol";
 import { startAudioRecovery } from "./audioRecovery";
 import { browserSignInOptions, continuationPath } from "./authContinuation";
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, shell, webContents } from "electron";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   addServer,
@@ -341,7 +341,7 @@ app.whenReady().then(() => {
     return beginBrowserSignIn(entry, browserSignInOptions(options));
   });
 
-  const securityManagementUrl = (event: Electron.IpcMainInvokeEvent, ticket: unknown): string => {
+  const securityManagementUrl = (event: Electron.IpcMainInvokeEvent, ticket: unknown, state?: string): string => {
     const serverId = serverPageForIpc(event)?.entry.id;
     const entry = listServers().find(s => s.id === serverId);
     if (!entry || typeof ticket !== "string" || !/^[0-9a-f]{64}$/i.test(ticket))
@@ -349,7 +349,7 @@ app.whenReady().then(() => {
     const target = new URL("/", entry.url);
     if (target.protocol !== "https:") throw new Error("A secure server is required.");
     target.searchParams.set("security_management", "1");
-    target.hash = new URLSearchParams({ ticket }).toString();
+    target.hash = new URLSearchParams(state ? { ticket, state } : { ticket }).toString();
     return target.toString();
   };
 
@@ -358,12 +358,14 @@ app.whenReady().then(() => {
   });
 
   // The browser checks the passkey and returns over hasht://step-up; the page
-  // gets the code and confirms it with its own session.
+  // gets the code and confirms it with its own session. The browser page
+  // echoes `state`, which ties the callback to this step-up.
   ipcMain.handle("account:run-security-step-up", async (event, ticket: unknown) => {
-    const target = securityManagementUrl(event, ticket);
+    const state = randomBytes(32).toString("hex");
+    const target = securityManagementUrl(event, ticket, state);
     try { registerAppImageProtocol(); }
     catch (error) { throw new Error(`Could not register Hasht to receive the browser's reply. ${(error as Error).message} Then try again.`); }
-    const result = waitForStepUp(event.sender.id);
+    const result = waitForStepUp(event.sender.id, state);
     try { await shell.openExternal(target); }
     catch (err) { cancelStepUp(event.sender.id); throw err; }
     return result;
