@@ -233,6 +233,35 @@ test('a renderer-requested restart requires accepting native confirmation', asyn
   }
 });
 
+test('only one restart confirmation can be open across renderer and native requests', async () => {
+  const app = load({ response: 1 });
+  app.init();
+  app.updater.emit('update-downloaded', { version: '0.1.16' });
+  await Promise.all([
+    app.confirmInstallUpdate(app.win),
+    app.confirmInstallUpdate(app.win),
+    app.confirmInstallUpdate(),
+  ]);
+  assert.deepEqual(app.calls, ['Hasht 0.1.16 is ready to install.']);
+});
+
+test('Later throttles renderer restart prompts but not native menu prompts', async () => {
+  const app = load({ response: 1 });
+  app.init();
+  app.updater.emit('update-downloaded', { version: '0.1.16' });
+  const prompt = 'Hasht 0.1.16 is ready to install.';
+  await app.confirmInstallUpdate(app.win);
+  await app.confirmInstallUpdate(app.win);
+  assert.deepEqual(app.calls, [prompt]);
+  await app.confirmInstallUpdate();
+  app.env.now += 59_999;
+  await app.confirmInstallUpdate(app.win);
+  assert.deepEqual(app.calls, [prompt, prompt]);
+  app.env.now++;
+  await app.confirmInstallUpdate(app.win);
+  assert.deepEqual(app.calls, [prompt, prompt, prompt]);
+});
+
 test('a downloaded update never raises a dialog by itself', async () => {
   const app = load();
   app.init();
