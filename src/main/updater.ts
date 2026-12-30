@@ -8,7 +8,7 @@ import { getAllServerPageWindows, getAllServerWindows, setQuitting } from "./win
 import { readWindowsPublishers } from "./windowsUpdateSigning";
 import { VerifiedNsisUpdater } from "./windowsUpdater";
 
-export type UpdateState = "none" | "available" | "queued" | "downloading" | "ready";
+type UpdateState = "none" | "available" | "queued" | "downloading" | "ready";
 
 // Downloading, verifying and staging a ~130 MB update slows the machine
 // noticeably (Windows especially), so automatic downloads wait until the user

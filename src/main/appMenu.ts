@@ -1,7 +1,7 @@
 import { app, Menu, MenuItemConstructorOptions, shell } from "electron";
 import { listServers, ServerEntry } from "./serverStore";
 
-export interface AppMenuCallbacks {
+interface AppMenuCallbacks {
   onSwitchServer: (id: string) => void;
   onManageBackends: () => void;
   onCheckForUpdates: () => void;

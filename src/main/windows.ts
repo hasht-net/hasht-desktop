@@ -42,7 +42,7 @@ const TITLEBAR_OVERLAY = {
   light: { color: "#e3e5e8", symbolColor: "#060607" },
 } as const;
 
-export function titleBarOverlayOptions(theme: "dark" | "light" = "dark") {
+function titleBarOverlayOptions(theme: "dark" | "light") {
   return { ...TITLEBAR_OVERLAY[theme], height: TITLEBAR_HEIGHT };
 }
 

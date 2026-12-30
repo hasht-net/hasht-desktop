@@ -8,7 +8,7 @@ export function continuationPath(value: unknown): string | null {
   return null;
 }
 
-export type BirthdayVisibility = 'full' | 'month_day' | 'hidden';
+type BirthdayVisibility = 'full' | 'month_day' | 'hidden';
 export interface BrowserSignInOptions {
   invite?: string; register?: boolean; username?: string; displayName?: string; path?: string;
   email?: string; birthday?: string; birthdayVisibility?: BirthdayVisibility;
