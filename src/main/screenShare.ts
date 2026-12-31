@@ -31,13 +31,15 @@ export function enableScreenShare(serverSession: Session): void {
         callback({});
         return;
       }
-      const { response } = await dialog.showMessageBox({
+      const canShareSystemAudio = request.audioRequested && process.platform === "win32";
+      const { response, checkboxChecked } = await dialog.showMessageBox({
         type: "question",
         title: "Share your screen",
         message: "Which screen do you want to share?",
         buttons: [...sources.map((s) => s.name), "Cancel"],
         cancelId: sources.length,
         defaultId: 0,
+        ...(canShareSystemAudio ? { checkboxLabel: "Also share system audio", checkboxChecked: false } : {}),
       });
       // An empty callback is how this API says "denied"; the page sees the
       // same refusal it would get from a dismissed picker.
@@ -49,7 +51,7 @@ export function enableScreenShare(serverSession: Session): void {
       // if granted here, and Electron can capture it on Windows alone.
       const video = sources[response];
       callback(
-        request.audioRequested && process.platform === "win32"
+        canShareSystemAudio && checkboxChecked
           ? { video, audio: "loopback" }
           : { video },
       );
