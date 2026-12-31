@@ -16,10 +16,14 @@ function moduleWithMocks(file, mocks) {
   return exports;
 }
 
-test('removing one desktop account clears only its partition and revokes the saved token', async () => {
+async function removeAccount({ auth = JSON.stringify({ token: 'selected-session' }), loadError } = {}) {
   const partitions = [], requests = [];
-  let cleared = 0, destroyed = 0, target;
+  const listeners = {};
+  let cleared = 0, destroyed = 0, target, checkPermission, requestPermission, requestDisplay, openWindow;
   const partition = {
+    setPermissionRequestHandler: handler => { requestPermission = handler; },
+    setPermissionCheckHandler: handler => { checkPermission = handler; },
+    setDisplayMediaRequestHandler: handler => { requestDisplay = handler; },
     clearStorageData: async () => { cleared++; }, clearCache: async () => {},
     fetch: async (...args) => requests.push(args),
   };
@@ -28,9 +32,33 @@ test('removing one desktop account clears only its partition and revokes the sav
       assert.equal(options.webPreferences.sandbox, true);
       assert.equal(options.webPreferences.nodeIntegration, false);
       assert.equal(options.webPreferences.preload, undefined);
-      this.webContents = { on() {}, getURL: () => target, executeJavaScript: async () => JSON.stringify({ token: 'selected-session' }) };
+      assert.equal(options.webPreferences.contextIsolation, true);
+      assert.equal(options.webPreferences.javascript, false);
+      assert.equal(options.webPreferences.session, partition);
+      this.webContents = {
+        on: (event, handler) => { listeners[event] = handler; },
+        setWindowOpenHandler: handler => { openWindow = handler; },
+        getURL: () => target,
+        executeJavaScriptInIsolatedWorld: async (world, [script]) => {
+          assert.ok(world >= 1000);
+          assert.equal(script.code, "localStorage.getItem('chat_auth')");
+          return auth;
+        },
+      };
     }
-    async loadURL(url) { target = url; }
+    async loadURL(url) {
+      assert.equal(checkPermission(), false);
+      requestPermission(null, 'media', allowed => assert.equal(allowed, false));
+      requestDisplay({}, streams => assert.deepEqual(Object.keys(streams), []));
+      assert.equal(openWindow().action, 'deny');
+      let blocked = 0;
+      const preventDefault = () => { blocked++; };
+      listeners['will-navigate']({ preventDefault });
+      listeners['will-redirect']({ url: 'https://other.test/', preventDefault });
+      assert.equal(blocked, 2);
+      target = url;
+      if (loadError) throw loadError;
+    }
     destroy() { destroyed++; }
   }
   const windows = moduleWithMocks('windows.js', {
@@ -38,12 +66,28 @@ test('removing one desktop account clears only its partition and revokes the sav
     './serverStore': {}, './tray': {}, './screenShare': {}, './spelling': {},
   });
   await windows.forgetServerAccount({ id: 'selected', url: 'https://chat.test' });
+  return { partitions, requests, cleared, destroyed, target };
+}
+
+test('removing one desktop account clears only its partition and revokes the saved token', async () => {
+  const { partitions, requests, cleared, destroyed, target } = await removeAccount();
+  assert.equal(target, 'https://chat.test/api/health');
   assert.deepEqual(partitions, ['persist:server-selected']);
   assert.equal(cleared, 1);
   assert.equal(destroyed, 1);
   assert.equal(requests[0][0], 'https://chat.test/api/auth/logout');
   assert.equal(requests[0][1].headers.Authorization, 'Bearer selected-session');
   assert.equal(requests[0][1].redirect, 'error');
+});
+
+test('removing an account clears local storage even when no token is available or the server cannot load', async () => {
+  for (const options of [{ auth: null }, { loadError: new Error('unreachable') }]) {
+    const { requests, cleared, destroyed, target } = await removeAccount(options);
+    assert.equal(target, 'https://chat.test/api/health');
+    assert.equal(cleared, 1);
+    assert.equal(destroyed, 1);
+    assert.deepEqual(requests, []);
+  }
 });
 
 test('cancelling an in-flight desktop handoff revokes its result instead of restoring a removed account', async () => {

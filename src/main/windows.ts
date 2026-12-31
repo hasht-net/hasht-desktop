@@ -67,6 +67,7 @@ const threadWindows = new Map<string, BrowserWindow>();
 const THREAD_PATH = /^\/threads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_THREADS_PER_SERVER = 8;
 const MAX_THREADS_TOTAL = 16;
+const ACCOUNT_CLEANUP_WORLD = 1002;
 let pickerWindow: BrowserWindow | null = null;
 const pickerPath = path.join(__dirname, "../../src/renderer-picker/picker.html");
 let isQuitting = false;
@@ -604,11 +605,16 @@ export async function forgetServerAccount(entry: ServerEntry): Promise<void> {
   try {
     let contents = existing?.webContents;
     if (!contents || new URL(contents.getURL()).origin !== new URL(entry.url).origin) {
+      partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+      partition.setPermissionCheckHandler(() => false);
+      partition.setDisplayMediaRequestHandler((_request, callback) => callback({}));
       cleanup = new BrowserWindow({ show: false, webPreferences: {
-        session: partition, contextIsolation: true, sandbox: true, nodeIntegration: false,
+        session: partition, contextIsolation: true, sandbox: true, nodeIntegration: false, javascript: false,
       } });
-      cleanup.webContents.on("will-redirect", (event, url) => {
-        if (new URL(url).origin !== new URL(entry.url).origin) event.preventDefault();
+      cleanup.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      cleanup.webContents.on("will-navigate", (event) => event.preventDefault());
+      cleanup.webContents.on("will-redirect", (event) => {
+        if (!isSameOrigin(event.url, entry.url)) event.preventDefault();
       });
       await Promise.race([
         cleanup.loadURL(new URL("/api/health", entry.url).toString()),
@@ -617,7 +623,9 @@ export async function forgetServerAccount(entry: ServerEntry): Promise<void> {
       contents = cleanup.webContents;
     }
     if (new URL(contents.getURL()).origin === new URL(entry.url).origin) {
-      const auth = await contents.executeJavaScript("localStorage.getItem('chat_auth')");
+      const auth = await contents.executeJavaScriptInIsolatedWorld(ACCOUNT_CLEANUP_WORLD, [
+        { code: "localStorage.getItem('chat_auth')" },
+      ]);
       token = JSON.parse(auth || "null")?.token;
     }
   } catch { /* Local removal also works when the server cannot be reached. */ }
